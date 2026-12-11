@@ -2,6 +2,14 @@
 
 All notable changes to FChat. Installations with automatic updates get each version through the **Update FChat** workflow; the version you run is in **Settings › Updates**.
 
+## 1.1.3 · 2026-12-11
+
+### Changed
+
+- **Random gap between private replies.** Each private reply to a comment now goes out between 5 and 60 seconds after the previous one of the same account, at random, instead of right away while there is room under the cap. That is about 110 per hour at most, at a steady, irregular pace, because Instagram can throttle an account well below its documented 750 per hour. People still get their DM in the order they commented.
+- The gap only applies to private replies. DMs to people who tapped the button and DMs from the keyword by DM trigger still go out right away.
+- Change it with `IG_PRIVATE_REPLY_GAP_MIN_SEC` and `IG_PRIVATE_REPLY_GAP_MAX_SEC`, in seconds. Set both to `0` to turn it off and go back to the 1.1.2 behavior.
+
 ## 1.1.2 · 2026-12-11
 
 ### Added

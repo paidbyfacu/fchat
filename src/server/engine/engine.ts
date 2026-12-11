@@ -32,6 +32,11 @@ export type EngineDeps = {
   caps?: { perMinute: number; perHour: number }
   /** Short random pause before each private reply, in ms. Without it there is none, as in the tests. */
   jitter?: () => number
+  /**
+   * Random gap between one private reply and the next one of the same account, in ms. Runs that
+   * come sooner wait in the line for their turn. Without it there is none, as in the tests.
+   */
+  gap?: () => number
   /** Date.now() after which the queues stop taking new work, so the function is not cut off mid-send. */
   deadline?: number
 }
@@ -204,10 +209,19 @@ async function takeSlot(ctx: Ctx, now: Date): Promise<Date | null> {
   const [slow] = await db.query(`select 1 from app_settings where key = $1 and value::timestamptz > $2`, [slowKey(acc), now])
   const perMinute = slow ? Math.min(caps.perMinute, SLOW_CAPS.perMinute) : caps.perMinute
   const perHour = slow ? Math.min(caps.perHour, SLOW_CAPS.perHour) : caps.perHour
-  const step = (60_000 / perMinute) * 1.1
+  const capStep = (60_000 / perMinute) * 1.1
+  const gap = Math.max(0, ctx.gap?.() ?? 0)
+  const step = Math.max(capStep, gap)
   if (!ctx.run.error?.capped) {
-    const [line] = await db.query(`select 1 from app_settings where key = $1 and value::timestamptz > $2`, [tailKey(acc), now])
-    if (line) return enqueue(db, acc, now, step)
+    if (gap > 0) {
+      // one atomic step: the turn is the last one handed out plus this gap, or now if that
+      // already passed. Two workers at once get different turns.
+      const turn = await enqueue(db, acc, now, step)
+      if (turn.getTime() > now.getTime()) return turn
+    } else {
+      const [line] = await db.query(`select 1 from app_settings where key = $1 and value::timestamptz > $2`, [tailKey(acc), now])
+      if (line) return enqueue(db, acc, now, step)
+    }
   }
   // the slot is taken first and counted after: two workers at once never go over the cap
   const [slot] = await db.query<{ id: string }>(

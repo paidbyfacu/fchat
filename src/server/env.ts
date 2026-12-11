@@ -9,6 +9,12 @@ function positiveInt(v: string | undefined, fallback: number): number {
   return Number.isInteger(n) && n > 0 ? n : fallback
 }
 
+function nonNegative(v: string | undefined, fallback: number): number {
+  if (v === undefined || v.trim() === "") return fallback
+  const n = Number(v)
+  return Number.isFinite(n) && n >= 0 ? n : fallback
+}
+
 export const env = {
   isProd,
   /** Public URL of the dashboard. On Vercel, if not set, it comes from the production domain. */
@@ -30,6 +36,15 @@ export const env = {
     perMinute: positiveInt(process.env.IG_PRIVATE_REPLIES_PER_MINUTE, 40),
     perHour: positiveInt(process.env.IG_PRIVATE_REPLIES_PER_HOUR, 650),
   }),
+  /**
+   * Random gap between private replies, in seconds: each one goes out between min and max
+   * seconds after the previous one, so they never come in bursts. 0 and 0 turns it off.
+   */
+  privateReplyGap: () => {
+    const min = nonNegative(process.env.IG_PRIVATE_REPLY_GAP_MIN_SEC, 5)
+    const max = nonNegative(process.env.IG_PRIVATE_REPLY_GAP_MAX_SEC, 60)
+    return { min: Math.min(min, max), max: Math.max(min, max) }
+  },
   /** Instagram token pasted by hand, without OAuth. */
   igAccessToken: () => process.env.IG_ACCESS_TOKEN?.trim() || undefined,
 }

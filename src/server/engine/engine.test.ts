@@ -412,6 +412,35 @@ describe("engine", () => {
     expect(await hasHeldRuns(db)).toBe(false)
   })
 
+  it("the random gap spaces private replies and keeps comment order, without delaying DMs", async () => {
+    await setup(db)
+    const t0 = new Date()
+    let clock = t0
+    deps.now = () => clock
+    const gaps = [20_000, 45_000, 5_000, 60_000, 30_000]
+    let g = 0
+    deps.gap = () => gaps[g++ % gaps.length]
+    const at: number[] = []
+    const send = ig.ig.sendMessage
+    ig.ig.sendMessage = (...a) => (at.push(clock.getTime()), send(...a))
+    for (let i = 1; i <= 4; i++) await hook(commentHook(`c${i}`, "link", `u${i}`))
+    // only the first one goes out right away, the rest get spaced turns
+    expect(ig.sent).toHaveLength(1)
+    // a tap is a DM: it goes out at once, the gap is only for private replies
+    await hook(tapHook("u1", postbackPayload(ig.sent[0].message), "t1"))
+    expect(ig.sent).toHaveLength(2)
+    for (let s = 0; s < 60; s++) {
+      clock = new Date(clock.getTime() + 5_000)
+      await resumeDueRuns(deps)
+    }
+    const replies = ig.sent.filter((s) => "comment_id" in s.recipient)
+    expect(replies.map((s) => s.recipient)).toEqual([1, 2, 3, 4].map((i) => ({ comment_id: `c${i}` })))
+    const replyAt = at.filter((_, i) => "comment_id" in ig.sent[i].recipient)
+    for (let i = 1; i < replyAt.length; i++) expect(replyAt[i] - replyAt[i - 1]).toBeGreaterThanOrEqual(5_000)
+    expect(replyAt[replyAt.length - 1] - replyAt[0]).toBeGreaterThanOrEqual(20_000 + 45_000 + 5_000)
+    expect(await hasHeldRuns(db)).toBe(false)
+  })
+
   it("the short random pause goes only before private replies", async () => {
     await setup(db)
     let pauses = 0
