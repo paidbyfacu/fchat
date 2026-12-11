@@ -25,6 +25,12 @@ export type Wizard = {
   /** maxAsks 0: ask until they follow, never sending the link to non-followers. */
   askFollow: { on: boolean; text: string; button: string; maxAsks: number }
   link: { text: string; links: { title: string; url: string }[] }
+  /**
+   * Also fires when someone writes one of the words by DM. Only with keywords. The person wrote
+   * first, so the replies are normal DMs in the 24 h window: they do not use the private reply quota.
+   * Optional because wizards saved before it do not have it.
+   */
+  dm?: boolean
 }
 
 export const MAX_POSTS = 30
@@ -45,6 +51,7 @@ export function defaultWizard(accountId: string, locale: Locale = "es"): Wizard 
     opening: { text: t.openingText, button: t.openingButton },
     askFollow: { on: true, text: t.askText, button: t.askButton, maxAsks: 0 },
     link: { text: t.linkText, links: [{ title: t.linkButton, url: "https://" }] },
+    dm: false,
   }
 }
 

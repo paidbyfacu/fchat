@@ -4,6 +4,11 @@
 
 const isProd = process.env.NODE_ENV === "production"
 
+function positiveInt(v: string | undefined, fallback: number): number {
+  const n = Number(v)
+  return Number.isInteger(n) && n > 0 ? n : fallback
+}
+
 export const env = {
   isProd,
   /** Public URL of the dashboard. On Vercel, if not set, it comes from the production domain. */
@@ -17,6 +22,14 @@ export const env = {
   ownerPassword: () => process.env.OWNER_PASSWORD,
   /** Secret for /api/cron. Vercel sends it automatically if the variable is named CRON_SECRET. */
   cronSecret: () => process.env.CRON_SECRET,
+  /**
+   * Own cap of private replies per account, below Meta's 750 per hour. While there is room
+   * they go out right away; past it they line up and go out as slots free up.
+   */
+  privateReplyCaps: () => ({
+    perMinute: positiveInt(process.env.IG_PRIVATE_REPLIES_PER_MINUTE, 40),
+    perHour: positiveInt(process.env.IG_PRIVATE_REPLIES_PER_HOUR, 650),
+  }),
   /** Instagram token pasted by hand, without OAuth. */
   igAccessToken: () => process.env.IG_ACCESS_TOKEN?.trim() || undefined,
 }

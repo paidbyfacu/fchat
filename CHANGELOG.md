@@ -2,6 +2,25 @@
 
 All notable changes to FChat. Installations with automatic updates get each version through the **Update FChat** workflow; the version you run is in **Settings › Updates**.
 
+## 1.1.2 · 2026-12-11
+
+### Added
+
+- **Keyword by DM.** Each automation with keywords has a new switch, **Also trigger it when someone sends the word by DM**. When someone writes one of the keywords in a direct message, they get the flow without the first DM: straight to the follow request or the link. The person wrote first, so these are normal DMs inside the 24-hour window and they do not use Instagram's private reply quota.
+- To keep DM triggers safe, FChat answers the same person at most once every 10 minutes and 5 times a day per automation, never answers a DM without one of the keywords, and ignores its own messages. If someone was still waiting on the comment flow's first button, the DM flow replaces it, so they never get the same messages twice.
+- When you publish, FChat warns you if another automation answers the same keyword by DM. By DM the oldest one replies.
+
+### Fixed
+
+- **Instagram rate limits no longer lose people.** Before, a send blocked by Instagram's rate limit was retried up to 6 times and then failed, and each retry used up more quota. Now, when Instagram says the limit was reached, every send of that kind pauses, the person keeps their place in line, and only one test send goes out per pause. A rate limit never makes a run fail: only Instagram's own deadlines do, 7 days for the private reply to a comment and 24 hours for DMs.
+- Pauses grow if Instagram keeps refusing, from 3 minutes up to 1 hour, and the wait Instagram reports, when it reports one, is always respected. After a long pause, private replies restart slowly for one hour.
+- A pause on private replies to comments does not stop the DMs to people who already tapped the button.
+
+### Changed
+
+- **Own send cap for private replies:** 40 per minute and 650 per hour per account, below Instagram's documented 750 per hour, with a short random wait before each one. Past the cap, people wait in line in the order they commented. Change it with `IG_PRIVATE_REPLIES_PER_MINUTE` and `IG_PRIVATE_REPLIES_PER_HOUR`.
+- On Vercel, the queue keeps draining by itself after each webhook and while people are waiting in line, instead of waiting for the daily cron.
+
 ## 1.1.1 · 2026-11-27
 
 ### Fixed

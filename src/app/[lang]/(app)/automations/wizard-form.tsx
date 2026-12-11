@@ -246,6 +246,17 @@ export function WizardForm({
               ]}
             />
             {w.match === "words" && <KeywordChips label={t.includeLabel} value={w.include} onChange={(v) => set("include", v)} />}
+            {w.match === "words" && (
+              <div className="flex items-start justify-between gap-3 rounded-md border p-3">
+                <div className="grid gap-1">
+                  <span id="dm-label" className="text-sm font-medium">
+                    {t.dmLabel}
+                  </span>
+                  <span className="text-xs text-muted-foreground">{t.dmHint}</span>
+                </div>
+                <Switch aria-labelledby="dm-label" checked={Boolean(w.dm)} onCheckedChange={(on) => set("dm", on)} />
+              </div>
+            )}
             <KeywordChips label={t.excludeLabel} value={w.exclude} onChange={(v) => set("exclude", v)} variant="exclude" placeholder={t.excludePlaceholder} />
           </Section>
 

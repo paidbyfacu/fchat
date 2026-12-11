@@ -1,8 +1,10 @@
-import { connection, NextResponse, type NextRequest } from "next/server"
+import { after, connection, NextResponse, type NextRequest } from "next/server"
 import { safeEqual } from "@/server/crypto"
 import { env } from "@/server/env"
 import { getDb } from "@/server/db"
-import { bootstrap, runCycle } from "@/server/worker"
+import { bootstrap, originCandidates, runCycle, wakeTokenOk } from "@/server/worker"
+
+export const maxDuration = 60
 
 // Called by the Vercel cron or an external one: pending retries, stuck runs and
 // tokens about to expire. With CRON_SECRET only whoever sends it gets in. Without
@@ -16,8 +18,25 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, skipped: "ran less than 10 minutes ago" })
   }
   await bootstrap()
-  const r = await runCycle({ expire: true, refresh: true })
+  const r = await runCycle({ expire: true, refresh: true, drainMs: 40_000, origins: originCandidates(req) })
   return NextResponse.json({ ok: true, ...r })
+}
+
+// A link of the wake-up chain, see worker.ts: only FChat itself calls it, with a token
+// signed with the session secret. It answers right away and drains the queue after.
+export async function POST(req: NextRequest) {
+  if (!(await wakeTokenOk(req.headers.get("x-fchat-wake")))) return new NextResponse("forbidden", { status: 403 })
+  let since = Date.now()
+  try {
+    const b = (await req.json()) as { since?: unknown }
+    if (typeof b.since === "number" && b.since <= since) since = b.since
+  } catch {}
+  const origins = originCandidates(req)
+  after(async () => {
+    await bootstrap()
+    await runCycle({ drainMs: 40_000, wakeSince: since, origins }).catch((e) => console.log("[wake] cycle failed", String(e)))
+  })
+  return NextResponse.json({ ok: true }, { status: 202 })
 }
 
 /** Claims the turn of the secretless cron: true if 10 minutes have passed since the last one. */

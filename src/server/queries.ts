@@ -48,7 +48,7 @@ export async function listAutomations(userId: string) {
           and e.created_at > now() - interval '7 days') link_sent_7d
      from automations a
      join ig_accounts acc on acc.id = a.ig_account_id
-     left join lateral (select keywords_include, post_scope, media_ids from triggers where automation_id = a.id order by created_at limit 1) t on true
+     left join lateral (select keywords_include, post_scope, media_ids from triggers where automation_id = a.id and type = 'comment' order by created_at limit 1) t on true
      where acc.user_id = $1
      order by a.created_at`,
     [userId],
@@ -63,7 +63,7 @@ export async function getAutomation(userId: string, id: string) {
      from automations a
      join ig_accounts acc on acc.id = a.ig_account_id
      left join automation_versions v on v.id = a.live_version_id
-     left join lateral (select keywords_include, post_scope, media_ids from triggers where automation_id = a.id order by created_at limit 1) t on true
+     left join lateral (select keywords_include, post_scope, media_ids from triggers where automation_id = a.id and type = 'comment' order by created_at limit 1) t on true
      where acc.user_id = $1 and a.id = $2`,
     [userId, id],
   )

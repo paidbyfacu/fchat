@@ -59,6 +59,7 @@ FChat runs on your own Vercel account with your own Meta app. No subscription, n
 ## Features
 
 - **Comment to DM.** When someone comments a keyword, they get a private message right away. Upper case, lower case and accents all match.
+- **Keyword by DM.** Optionally, the same automation also answers when someone sends you the keyword in a direct message, going straight to the follow request or the link.
 - **One post, several or all of them.** Pick one or more posts or reels, any post on the account, or the next one you publish.
 - **Ask for a follow.** Before sending the link, FChat checks whether the person follows you. If not, it asks them to follow and shows a **Following** button. You can require the follow, or ask a set number of times and send the link anyway.
 - **Public reply under the comment.** Up to 10 variants picked at random, so Instagram does not flag it as spam.
@@ -300,6 +301,7 @@ GitHub Actions is free in public repositories. In private ones, each run uses mi
    - **Name:** only you see it, in the list.
    - **When someone comments on:** posts or reels you choose, any post or reel, or the next one you publish. Click **Choose posts** and select one or more.
    - **And the comment contains:** the keywords that trigger it, for example `LINK`. Type each one and press Enter. You can also add words that stop it.
+   - **Also trigger it when someone sends the word by DM:** optional. If someone writes one of the keywords to you in a direct message, they get the flow without the first DM: straight to the follow request or the link. Use a word you would not write in a normal chat.
    - **Also reply under the comment:** the public replies, for example "Sent you a DM!". One is picked at random each time.
    - **First DM:** the private message with its button, for example "Continue". The button is required: without a tap, Instagram does not let the conversation go on.
    - **Ask to follow:** the message for people who do not follow you and how many times to ask. With **Until they follow**, only followers get the link.
@@ -315,7 +317,7 @@ GitHub Actions is free in public repositories. In private ones, each run uses mi
 
 To finish it later, click **Save draft**.
 
-**When two automations could answer the same comment,** only one runs, so nobody gets two DMs. An automation for specific posts, or for the next post, beats one for any post: on those posts it answers its keywords, and every other comment still goes to the one for any post. Among automations with the same reach, the one with keywords beats the one for any comment, and then the oldest wins. Paused automations never get in the way. When you publish, FChat warns you about any overlap and tells you which one will answer.
+**When two automations could answer the same comment,** only one runs, so nobody gets two DMs. An automation for specific posts, or for the next post, beats one for any post: on those posts it answers its keywords, and every other comment still goes to the one for any post. Among automations with the same reach, the one with keywords beats the one for any comment, and then the oldest wins. Paused automations never get in the way. When you publish, FChat warns you about any overlap and tells you which one will answer. By DM there are no posts, so if two automations answer the same keyword by DM, the oldest one replies.
 
 ### Step 7. Test it
 

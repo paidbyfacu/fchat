@@ -14,6 +14,8 @@ export type CompiledTrigger = {
   keywords_exclude: string[]
   match: "any" | "contains"
   public_replies: string[]
+  /** Also a dm_keyword trigger with the same words. Never without words: it would answer every DM. */
+  dm: boolean
 }
 
 const clean = (words: string[]) => [...new Set(words.map(normalizeKeyword).filter(Boolean))]
@@ -54,12 +56,14 @@ export function compileWizard(w: Wizard, locale: Locale = "es"): { graph: Graph;
     buttons: w.link.links.slice(0, 3).map((l, i) => ({ id: `l${i}`, type: "url" as const, title: l.title.trim(), url: l.url.trim() })),
     step: "link_sent",
   })
+  const include = w.match === "words" ? clean(w.include) : []
   return {
-    graph: { start: "open", nodes },
+    graph: { start: "open", dm_start: w.askFollow.on ? "check" : "link", nodes },
     trigger: {
+      dm: Boolean(w.dm) && include.length > 0,
       post_scope: w.scope,
       media_ids: w.scope === "specific" ? [...new Set(w.posts.map((p) => p.id))] : [],
-      keywords_include: w.match === "words" ? clean(w.include) : [],
+      keywords_include: include,
       keywords_exclude: clean(w.exclude),
       match: w.match === "words" ? "contains" : "any",
       public_replies: w.publicReplies.on ? w.publicReplies.texts.map((t) => t.trim()).filter(Boolean) : [],

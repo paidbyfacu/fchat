@@ -222,6 +222,38 @@ describe("wizard → automation", () => {
     expect(post.ok && post.warnings).toEqual([])
   })
 
+  it("DM checkbox: creates the DM trigger only with words, and the post settings stay on the comment one", async () => {
+    expect(compileWizard(wizard("x", { dm: true })).trigger.dm).toBe(true)
+    expect(compileWizard(wizard("x", { dm: true, match: "any" })).trigger.dm).toBe(false)
+    expect(compileWizard(wizard("x", { dm: true, include: ["  !!"] })).trigger.dm).toBe(false)
+    expect(compileWizard(wizard("x")).trigger.dm).toBe(false)
+
+    const r = await saveAutomation(db, userId, null, wizard(accountId, { dm: true }), true)
+    if (!r.ok) throw new Error("did not publish")
+    const types = await db.query<{ type: string; keywords_include: string[] }>(`select type, keywords_include from triggers order by type`)
+    expect(types).toEqual([
+      { type: "comment", keywords_include: ["guia"] },
+      { type: "dm_keyword", keywords_include: ["guia"] },
+    ])
+    const loaded = await loadWizard(db, userId, r.id)
+    expect(loaded?.wizard).toMatchObject({ dm: true, scope: "specific" })
+
+    // the DM jumps straight to the link, the person already follows
+    await hook({ object: "instagram", entry: [{ id: IG_ID, messaging: [{ sender: { id: "u9" }, message: { mid: "d1", text: "la guía porfa" } }] }] })
+    expect(f.sent.map(textOf)).toEqual(["Acá está"])
+
+    // unchecked and republished: the DM trigger goes away
+    await saveAutomation(db, userId, r.id, wizard(accountId, { dm: false }), true)
+    const [{ n }] = await db.query<{ n: number }>(`select count(*)::int n from triggers where type = 'dm_keyword'`)
+    expect(n).toBe(0)
+  })
+
+  it("warns if another automation answers the same word by DM", async () => {
+    await saveAutomation(db, userId, null, wizard(accountId, { name: "Vieja", dm: true, posts: [{ id: "p9" }] }), true)
+    const r = await saveAutomation(db, userId, null, wizard(accountId, { name: "Nueva", dm: true }), true)
+    expect(r.ok && r.warnings.some((w) => w.includes("Vieja") && w.includes("DM"))).toBe(true)
+  })
+
   it("does not allow touching another user's automations and deletes your own", async () => {
     const r = await saveAutomation(db, userId, null, wizard(accountId), true)
     if (!r.ok) throw new Error("did not publish")

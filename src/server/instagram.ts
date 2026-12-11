@@ -35,6 +35,8 @@ export class IgError extends Error {
     readonly status: number,
     readonly code?: number,
     readonly body?: unknown,
+    /** Minutes Meta says are left until it lets calls through again, when it says so. */
+    readonly retryAfterMin?: number,
   ) {
     super(message)
   }
@@ -42,6 +44,36 @@ export class IgError extends Error {
   get tokenInvalid() {
     return this.code === 190
   }
+  /** Meta usage limit: waiting fixes it, and every call made meanwhile wastes quota. */
+  get rateLimited() {
+    if (this.status === 429) return true
+    if (this.code !== undefined && [4, 17, 32, 613].includes(this.code)) return true
+    return /rate limit|request limit|too many/i.test(this.message)
+  }
+}
+
+/** estimated_time_to_regain_access, in minutes, from Meta's usage headers. */
+export function regainMinutes(headers: Headers): number | undefined {
+  let max: number | undefined
+  for (const name of ["x-business-use-case-usage", "x-app-usage"]) {
+    const raw = headers.get(name)
+    if (!raw) continue
+    try {
+      const walk = (v: unknown): void => {
+        if (Array.isArray(v)) v.forEach(walk)
+        else if (v && typeof v === "object") {
+          for (const [k, x] of Object.entries(v)) {
+            if (k === "estimated_time_to_regain_access" && typeof x === "number" && x > 0) max = Math.max(max ?? 0, x)
+            else walk(x)
+          }
+        }
+      }
+      walk(JSON.parse(raw))
+    } catch {
+      // a header that is not JSON is ignored
+    }
+  }
+  return max
 }
 
 export interface InstagramClient {
@@ -69,7 +101,7 @@ export function httpInstagram(apiVersion: string, fetchImpl: typeof fetch = fetc
     })
     const json = (await res.json().catch(() => ({}))) as { error?: { message?: string; code?: number } }
     if (!res.ok || json.error) {
-      throw new IgError(json.error?.message ?? `HTTP ${res.status}`, res.status, json.error?.code, json)
+      throw new IgError(json.error?.message ?? `HTTP ${res.status}`, res.status, json.error?.code, json, regainMinutes(res.headers))
     }
     return json as T
   }

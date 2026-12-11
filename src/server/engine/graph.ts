@@ -29,7 +29,11 @@ export type CheckFollowNode = { id: string; type: "check_follow"; yes: string; n
 
 export type GraphNode = SendMessageNode | CheckFollowNode
 
-export type Graph = { start: string; nodes: GraphNode[] }
+/**
+ * `dm_start`: where a run fired by a DM keyword starts. The person already wrote, so it skips the
+ * opening private reply and its button and goes straight to the follow check or the link.
+ */
+export type Graph = { start: string; dm_start?: string; nodes: GraphNode[] }
 
 export function findNode(g: Graph, id: string | null | undefined): GraphNode | undefined {
   return id ? g.nodes.find((n) => n.id === id) : undefined
@@ -102,6 +106,7 @@ export function commentToDmGraph(o: {
 }): Graph {
   return {
     start: "open",
+    dm_start: "check",
     nodes: [
       {
         id: "open",

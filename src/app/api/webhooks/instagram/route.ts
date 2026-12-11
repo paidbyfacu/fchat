@@ -3,7 +3,10 @@ import { getDb } from "@/server/db"
 import { safeEqual, verifyMetaSignature } from "@/server/crypto"
 import { igApp, secrets, setSetting } from "@/server/config"
 import { ingest, toIngestItems } from "@/server/engine/ingest"
-import { bootstrap, isServerless, kick, runCycle } from "@/server/worker"
+import { bootstrap, isServerless, kick, originCandidates, runCycle } from "@/server/worker"
+
+// room for the queue to drain after responding; 60 s is allowed on every Vercel plan
+export const maxDuration = 60
 
 // Meta's verification when the webhook is saved in its dashboard.
 export async function GET(req: NextRequest) {
@@ -33,9 +36,10 @@ export async function POST(req: NextRequest) {
   const inserted = await ingest(await getDb(), toIngestItems(body))
   if (inserted) {
     if (isServerless()) {
+      const origins = originCandidates(req)
       after(async () => {
         await bootstrap()
-        await runCycle().catch((e) => console.log("[webhook] cycle failed", String(e)))
+        await runCycle({ drainMs: 40_000, origins }).catch((e) => console.log("[webhook] cycle failed", String(e)))
       })
     } else kick()
   }

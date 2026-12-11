@@ -52,7 +52,7 @@ export async function saveAutomation(db: Db, userId: string, id: string | null, 
         await q.query(`update automations set live_version_id = $2, status = 'live' where id = $1`, [aid, ver.id])
         // still waiting for the "next post" with the same scope: keep the post already assigned
         const [prev] = await q.query<{ post_scope: string; media_id: string | null; armed_at: Date | null }>(
-          `select post_scope, media_id, armed_at from triggers where automation_id = $1 order by created_at limit 1`,
+          `select post_scope, media_id, armed_at from triggers where automation_id = $1 and type = 'comment' order by created_at limit 1`,
           [aid],
         )
         await q.query(`delete from triggers where automation_id = $1`, [aid])
@@ -74,6 +74,13 @@ export async function saveAutomation(db: Db, userId: string, id: string | null, 
             trigger.post_scope === "next" ? (keepNext && prev.armed_at ? prev.armed_at : new Date()) : null,
           ],
         )
+        if (trigger.dm) {
+          await q.query(
+            `insert into triggers (automation_id, ig_account_id, type, keywords_include, keywords_exclude, match, is_active)
+             values ($1, $2, 'dm_keyword', $3, $4, 'contains', true)`,
+            [aid, w.accountId, trigger.keywords_include, trigger.keywords_exclude],
+          )
+        }
       }
       return aid!
     })
@@ -123,6 +130,19 @@ async function conflicts(db: Db, id: string, locale: Locale): Promise<string[]> 
     else if (!post1 && post2) out.push(fmt(shared.length ? t.warnGlobalLosesShared : t.warnGlobalLosesAny, { name: r.name, words }))
     else out.push(shared.length ? fmt(t.warnShared, { name: r.name, words }) : fmt(t.warnAny, { name: r.name }))
   }
+  // by DM there are no posts: two automations with a shared word overlap always, and the oldest wins
+  const dms = await db.query<{ name: string; kw1: string[]; kw2: string[] }>(
+    `select a2.name, t1.keywords_include kw1, t2.keywords_include kw2
+     from triggers t1
+     join triggers t2 on t2.ig_account_id = t1.ig_account_id and t2.automation_id <> t1.automation_id and t2.is_active
+     join automations a2 on a2.id = t2.automation_id and a2.status = 'live'
+     where t1.automation_id = $1 and t1.type = 'dm_keyword' and t2.type = 'dm_keyword'`,
+    [id],
+  )
+  for (const r of dms) {
+    const shared = r.kw1.filter((k) => r.kw2.some((k2) => overlap(k, k2)))
+    if (shared.length) out.push(fmt(t.warnDmShared, { name: r.name, words: shared.map((k) => quote(locale, k)).join(", ") }))
+  }
   return out
 }
 
@@ -154,7 +174,7 @@ export async function loadWizard(db: Db, userId: string, id: string): Promise<{ 
      from automations a
      join ig_accounts acc on acc.id = a.ig_account_id
      left join automation_versions v on v.id = a.live_version_id
-     left join lateral (select * from triggers where automation_id = a.id order by created_at limit 1) t on true
+     left join lateral (select * from triggers where automation_id = a.id and type = 'comment' order by created_at limit 1) t on true
      where a.id = $2 and acc.user_id = $1`,
     [userId, id],
   )

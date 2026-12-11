@@ -1,12 +1,21 @@
 import { createHmac, randomBytes } from "node:crypto"
-import { beforeEach, describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { openDb, type Db } from "../db"
 import { encrypt, verifyMetaSignature } from "../crypto"
 import { IgError, type IgMessage, type IgRecipient, type InstagramClient } from "../instagram"
 import { matchesKeyword } from "@/lib/keywords"
 import { commentToDmGraph, payloadFor } from "./graph"
 import { ingest, toIngestItems } from "./ingest"
-import { processPending, resumeDueRuns, type EngineDeps } from "./engine"
+import {
+  SLOW_CAPS,
+  hasHeldRuns,
+  nextDueInMs,
+  pauseMinutes,
+  pausedUntil,
+  processPending,
+  resumeDueRuns,
+  type EngineDeps,
+} from "./engine"
 
 const KEY = randomBytes(32).toString("base64")
 const IG_ID = "17841400000000001"
@@ -222,12 +231,12 @@ describe("engine", () => {
     await hook(commentHook("c1", "link"))
     expect(ig.sent).toHaveLength(0)
     const [r1] = await db.query(`select status, waiting_for, attempts from flow_runs`)
-    expect(r1).toMatchObject({ status: "waiting", waiting_for: "time", attempts: 1 })
+    expect(r1).toMatchObject({ status: "waiting", waiting_for: "time", attempts: 0 })
     const [ce1] = await db.query(`select status from comment_events`)
     expect(ce1.status).toBe("matched")
     // before the time, it does nothing
     expect(await resumeDueRuns(deps)).toBe(0)
-    clock = new Date(clock.getTime() + 2 * 60_000)
+    clock = new Date(clock.getTime() + 4 * 60_000)
     expect(await resumeDueRuns(deps)).toBe(1)
     expect(ig.sent).toHaveLength(1)
     expect(textOf(ig.sent[0].message)).toBe("¿Te paso el link?")
@@ -238,6 +247,204 @@ describe("engine", () => {
     // and the rest of the flow continues normally
     await hook(tapHook("u1", postbackPayload(ig.sent[0].message), "t1"))
     expect(textOf(ig.sent[1].message)).toBe("Acá está")
+  })
+
+  it("Meta limit → pauses the private replies: the queue does not call Meta until the pause ends", async () => {
+    await setup(db)
+    let clock = new Date()
+    deps.now = () => clock
+    let calls = 0
+    const send = ig.ig.sendMessage
+    ig.ig.sendMessage = (...a) => (calls++, send(...a))
+    ig.failures.push(new IgError("The rate limit has exceeded", 400, 4))
+    await hook(commentHook("c1", "link", "u1"))
+    await hook(commentHook("c2", "link", "u2"))
+    await hook(commentHook("c3", "link", "u3"))
+    // only the first one reached Meta; the other two waited without spending quota
+    expect(calls).toBe(1)
+    const waiting = await db.query(`select status, waiting_for, attempts from flow_runs order by started_at`)
+    expect(waiting).toEqual(Array(3).fill({ status: "waiting", waiting_for: "time", attempts: 0 }))
+    clock = new Date(clock.getTime() + 4 * 60_000)
+    expect(await resumeDueRuns(deps)).toBe(3)
+    // oldest comment first
+    expect(ig.sent.map((s) => s.recipient)).toEqual([{ comment_id: "c1" }, { comment_id: "c2" }, { comment_id: "c3" }])
+  })
+
+  it("Meta limit for hours → each probe waits longer, the run never fails, and it goes out when Meta allows", async () => {
+    await setup(db)
+    let clock = new Date()
+    deps.now = () => clock
+    const calls: number[] = []
+    const send = ig.ig.sendMessage
+    ig.ig.sendMessage = (...a) => (calls.push(clock.getTime()), send(...a))
+    for (let i = 0; i < 7; i++) ig.failures.push(new IgError("The rate limit has exceeded", 400, 4))
+    await hook(commentHook("c1", "link"))
+    for (let s = 0; s < 600 && ig.sent.length === 0; s++) {
+      clock = new Date(clock.getTime() + 60_000)
+      await resumeDueRuns(deps)
+      const [r] = await db.query(`select status from flow_runs`)
+      expect(r.status).toBe("waiting")
+    }
+    expect(ig.sent).toHaveLength(1)
+    const gaps = calls.slice(1).map((t, i) => (t - calls[i]) / 60_000)
+    expect(gaps).toEqual([3, 6, 12, 24, 48, 60, 60])
+    const [ce] = await db.query(`select status from comment_events`)
+    expect(ce.status).toBe("replied")
+    // the pause and its strikes are gone: the next limit starts again at 3 minutes
+    const left = await db.query(`select key from app_settings where key like 'ig_pause%'`)
+    expect(left).toHaveLength(0)
+    expect(pauseMinutes(1)).toBe(3)
+  })
+
+  it("when the pause ends only one worker probes Meta; the rest wait for its answer", async () => {
+    await setup(db)
+    let clock = new Date()
+    deps.now = () => clock
+    let calls = 0
+    let release!: () => void
+    const blocked = new Promise<void>((r) => (release = r))
+    let block = false
+    const send = ig.ig.sendMessage
+    ig.ig.sendMessage = async (...a) => {
+      calls++
+      if (block) {
+        block = false
+        await blocked
+      }
+      return send(...a)
+    }
+    ig.failures.push(new IgError("The rate limit has exceeded", 400, 4))
+    for (let i = 1; i <= 3; i++) await hook(commentHook(`c${i}`, "link", `u${i}`))
+    expect(calls).toBe(1)
+    clock = new Date(clock.getTime() + 4 * 60_000)
+    block = true
+    const first = resumeDueRuns(deps, 1)
+    await vi.waitFor(() => expect(calls).toBe(2))
+    // while the probe is on its way, another worker takes the other two but does not call Meta
+    expect(await resumeDueRuns(deps)).toBe(2)
+    expect(calls).toBe(2)
+    release()
+    await first
+    expect(ig.sent.map((s) => s.recipient)).toEqual([{ comment_id: "c1" }])
+    clock = new Date(clock.getTime() + 61_000)
+    expect(await resumeDueRuns(deps)).toBe(2)
+    expect(ig.sent.map((s) => s.recipient)).toEqual([1, 2, 3].map((i) => ({ comment_id: `c${i}` })))
+  })
+
+  it("once Meta lets them through, the held private replies go out slowly for an hour, in order", async () => {
+    await setup(db)
+    const t0 = new Date()
+    let clock = t0
+    deps.now = () => clock
+    const at: number[] = []
+    const send = ig.ig.sendMessage
+    ig.ig.sendMessage = (...a) => (at.push(clock.getTime()), send(...a))
+    ig.failures.push(new IgError("The rate limit has exceeded", 400, 4))
+    for (let i = 1; i <= 12; i++) await hook(commentHook(`c${i}`, "link", `u${i}`))
+    expect(at).toHaveLength(1)
+    for (let s = 0; s < 6 * 60 && ig.sent.length < 12; s++) {
+      clock = new Date(clock.getTime() + 10_000)
+      await resumeDueRuns(deps)
+    }
+    expect(ig.sent.map((s) => s.recipient)).toEqual(Array.from({ length: 12 }, (_, i) => ({ comment_id: `c${i + 1}` })))
+    const ok = at.slice(1)
+    for (const t of ok) expect(ok.filter((x) => x > t - 60_000 && x <= t).length).toBeLessThanOrEqual(SLOW_CAPS.perMinute)
+    // after the hour the normal cap is back: a burst goes out right away
+    clock = new Date(t0.getTime() + 2 * 3600_000)
+    for (let i = 13; i <= 17; i++) await hook(commentHook(`c${i}`, "link", `u${i}`))
+    expect(ig.sent).toHaveLength(17)
+  })
+
+  it("Meta's estimated time to regain access sets the pause", async () => {
+    await setup(db)
+    const clock = new Date()
+    deps.now = () => clock
+    ig.failures.push(new IgError("The rate limit has exceeded", 400, 4, {}, 20))
+    await hook(commentHook("c1", "link"))
+    const until = await pausedUntil(db, (await db.query<{ id: string }>(`select id from ig_accounts`))[0].id, "private_reply", clock)
+    expect(until?.getTime()).toBe(clock.getTime() + 20 * 60_000)
+    const [r] = await db.query<{ resume_at: Date }>(`select resume_at from flow_runs`)
+    expect(new Date(r.resume_at).getTime()).toBe(clock.getTime() + 20 * 60_000)
+  })
+
+  it("a private reply limit does not stop the DMs of people already in the flow", async () => {
+    await setup(db)
+    await hook(commentHook("c1", "link", "u1"))
+    ig.failures.push(new IgError("The rate limit has exceeded", 400, 4))
+    await hook(commentHook("c2", "link", "u2"))
+    await hook(tapHook("u1", postbackPayload(ig.sent[0].message), "t1"))
+    expect(textOf(ig.sent[1].message)).toBe("Acá está")
+  })
+
+  it("own cap: past it the rest line up, nobody is lost, and they go out in comment order", async () => {
+    await setup(db)
+    const t0 = new Date()
+    let clock = t0
+    deps.now = () => clock
+    deps.caps = { perMinute: 2, perHour: 3 }
+    const at: number[] = []
+    const send = ig.ig.sendMessage
+    ig.ig.sendMessage = (...a) => (at.push(clock.getTime()), send(...a))
+    for (let i = 1; i <= 5; i++) await hook(commentHook(`c${i}`, "link", `u${i}`))
+    // two go out right away, the other three wait their turn
+    expect(ig.sent).toHaveLength(2)
+    const held = await db.query<{ status: string; error: { capped?: boolean } }>(`select status, error from flow_runs where status = 'waiting' and waiting_for = 'time'`)
+    expect(held).toHaveLength(3)
+    expect(held.every((r) => r.error.capped)).toBe(true)
+    expect(await hasHeldRuns(db)).toBe(true)
+    expect(await resumeDueRuns(deps)).toBe(0)
+    // a minute later the minute has room again, but a new comment does not jump the line
+    clock = new Date(t0.getTime() + 61_000)
+    await hook(commentHook("c6", "link", "u6"))
+    expect(ig.sent).toHaveLength(2)
+    for (let s = 0; s < 3 * 360; s++) {
+      clock = new Date(clock.getTime() + 10_000)
+      await resumeDueRuns(deps)
+    }
+    expect(ig.sent.map((s) => s.recipient)).toEqual([1, 2, 3, 4, 5, 6].map((i) => ({ comment_id: `c${i}` })))
+    // never more than the cap in any minute or hour
+    for (const t of at) {
+      expect(at.filter((x) => x > t - 60_000 && x <= t).length).toBeLessThanOrEqual(2)
+      expect(at.filter((x) => x > t - 3600_000 && x <= t).length).toBeLessThanOrEqual(3)
+    }
+    const ce = await db.query<{ status: string }>(`select status from comment_events`)
+    expect(ce.every((c) => c.status === "replied")).toBe(true)
+    expect(await hasHeldRuns(db)).toBe(false)
+  })
+
+  it("the short random pause goes only before private replies", async () => {
+    await setup(db)
+    let pauses = 0
+    deps.jitter = () => (pauses++, 0)
+    await hook(commentHook("c1", "link"))
+    await hook(tapHook("u1", postbackPayload(ig.sent[0].message), "t1"))
+    expect(ig.sent).toHaveLength(2)
+    expect(pauses).toBe(1)
+  })
+
+  it("a run held for Meta keeps the wake-up chain going until it goes out", async () => {
+    await setup(db)
+    ig.failures.push(new IgError("The rate limit has exceeded", 400, 4))
+    await hook(commentHook("c1", "link"))
+    expect(await hasHeldRuns(db)).toBe(true)
+    const ms = await nextDueInMs(db)
+    expect(ms).toBeGreaterThan(170_000)
+    expect(ms).toBeLessThanOrEqual(180_000)
+    deps.now = () => new Date(Date.now() + 4 * 60_000)
+    expect(await resumeDueRuns(deps)).toBe(1)
+    expect(await hasHeldRuns(db)).toBe(false)
+    const [r] = await db.query(`select error from flow_runs`)
+    expect(r.error).toBeNull()
+  })
+
+  it("past the deadline the queue takes no new work and nothing is lost", async () => {
+    await setup(db)
+    await ingest(db, toIngestItems(commentHook("c1", "link")))
+    expect(await processPending({ ...deps, deadline: Date.now() - 1 })).toBe(0)
+    const [ev] = await db.query(`select status from webhook_events`)
+    expect(ev.status).toBe("pending")
+    expect(await processPending(deps)).toBe(1)
+    expect(ig.sent).toHaveLength(1)
   })
 
   it("an error that waiting will not fix → the run fails without retrying", async () => {
@@ -493,6 +700,118 @@ describe("priority: a post's own automation beats a global one", () => {
     await db.query(`update triggers t set is_active = false from automations a where a.id = t.automation_id and a.name = 'Reel A'`)
     await hook(commentHook("c1", "link", "u1", "reelA"))
     expect(openings()).toEqual(["Global"])
+  })
+})
+
+const dmHook = (from: string, text: string, mid: string) => ({
+  object: "instagram",
+  entry: [{ id: IG_ID, time: 1, messaging: [{ sender: { id: from }, recipient: { id: IG_ID }, timestamp: 1, message: { mid, text } }] }],
+})
+
+describe("DM keyword", () => {
+  let db: Db
+  let follows: boolean
+  let ig: ReturnType<typeof fakeInstagram>
+  let deps: EngineDeps
+
+  beforeEach(async () => {
+    db = await openDb({ pgliteDir: "memory://", url: "" })
+    follows = true
+    ig = fakeInstagram(() => follows)
+    deps = { db, ig: ig.ig, encKey: KEY }
+  })
+
+  async function hook(body: unknown) {
+    await ingest(db, toIngestItems(body))
+    await processPending(deps)
+  }
+
+  async function withDm() {
+    const s = await setup(db)
+    await db.query(
+      `insert into triggers (automation_id, ig_account_id, type, keywords_include, keywords_exclude, match, is_active)
+       values ($1, $2, 'dm_keyword', '{link}', '{precio}', 'contains', true)`,
+      [s.automationId, s.accountId],
+    )
+    return s
+  }
+
+  const steps = async () => (await db.query<{ step: string }>(`select step from automation_events order by id`)).map((r) => r.step)
+
+  it("a DM with the word skips the opening and, if they follow, gets the link as a normal DM", async () => {
+    await withDm()
+    await hook(dmHook("u1", "Hola! me pasas el LINK?", "d1"))
+    expect(ig.sent).toHaveLength(1)
+    expect(ig.sent[0].recipient).toEqual({ id: "u1" })
+    expect(textOf(ig.sent[0].message)).toBe("Acá está")
+    const [run] = await db.query(`select status, vars from flow_runs`)
+    expect(run).toMatchObject({ status: "done", vars: { source: "dm", dm_sent: true } })
+    expect(await steps()).toEqual(["triggered", "followed", "dm_sent", "link_sent"])
+    // a DM is not a private reply: it does not use the private reply cap
+    const [{ n }] = await db.query<{ n: number }>(`select count(*)::int n from send_log`)
+    expect(n).toBe(0)
+  })
+
+  it("if they do not follow, asks to follow, and Following sends the link", async () => {
+    await withDm()
+    follows = false
+    await hook(dmHook("u1", "link", "d1"))
+    expect(textOf(ig.sent[0].message)).toBe("Seguime primero")
+    follows = true
+    await hook(tapHook("u1", postbackPayload(ig.sent[0].message), "t1"))
+    expect(ig.sent).toHaveLength(2)
+    expect(textOf(ig.sent[1].message)).toBe("Acá está")
+  })
+
+  it("without the word, with a blocked word or without the checkbox, it only saves the message", async () => {
+    const s = await withDm()
+    await hook(dmHook("u1", "hola, cómo estás?", "d1"))
+    await hook(dmHook("u2", "link y precio?", "d2"))
+    await db.query(`delete from triggers where automation_id = $1 and type = 'dm_keyword'`, [s.automationId])
+    await hook(dmHook("u3", "link", "d3"))
+    expect(ig.sent).toHaveLength(0)
+    const [{ n }] = await db.query<{ n: number }>(`select count(*)::int n from messages where direction = 'in'`)
+    expect(n).toBe(3)
+  })
+
+  it("the same word again within 10 minutes, or the same webhook twice, does not repeat the flow", async () => {
+    await withDm()
+    await hook(dmHook("u1", "link", "d1"))
+    await hook(dmHook("u1", "link", "d1"))
+    await hook(dmHook("u1", "LINK!!", "d2"))
+    expect(ig.sent).toHaveLength(1)
+    const [{ n }] = await db.query<{ n: number }>(`select count(*)::int n from flow_runs`)
+    expect(n).toBe(1)
+  })
+
+  it("at most 5 a day per person", async () => {
+    await withDm()
+    for (let i = 0; i < 7; i++) {
+      await hook(dmHook("u1", "link", `d${i}`))
+      await db.query(`update flow_runs set started_at = started_at - interval '11 minutes'`)
+    }
+    expect(ig.sent).toHaveLength(5)
+  })
+
+  it("a stopped automation does not answer by DM", async () => {
+    const s = await withDm()
+    await db.query(`update automations set status = 'stopped' where id = $1`, [s.automationId])
+    await hook(dmHook("u1", "link", "d1"))
+    expect(ig.sent).toHaveLength(0)
+  })
+
+  it("a run of a comment waiting for the tap gives way to the DM, with no double message", async () => {
+    await withDm()
+    await hook(commentHook("c1", "link"))
+    expect(ig.sent).toHaveLength(1)
+    await hook(dmHook("u1", "link", "d1"))
+    expect(ig.sent).toHaveLength(2)
+    expect(textOf(ig.sent[1].message)).toBe("Acá está")
+    const runs = await db.query<{ status: string }>(`select status from flow_runs order by started_at, id`)
+    expect(runs.map((r) => r.status).sort()).toEqual(["cancelled", "done"])
+    // the old button no longer does anything
+    await hook(tapHook("u1", postbackPayload(ig.sent[0].message), "t1"))
+    expect(ig.sent).toHaveLength(2)
   })
 })
 
