@@ -6,6 +6,7 @@ import {
   ChevronDownIcon,
   FileTextIcon,
   HomeIcon,
+  HourglassIcon,
   InboxIcon,
   LinkIcon,
   LogOutIcon,
@@ -33,19 +34,20 @@ export const NAV = [
   { href: "/", label: "navHome", icon: HomeIcon },
   { href: "/automations", label: "navAutomations", icon: WorkflowIcon },
   { href: "/inbox", label: "navInbox", icon: InboxIcon },
+  { href: "/cola", label: "navQueue", icon: HourglassIcon },
   { href: "/contacts", label: "navContacts", icon: UsersIcon },
   { href: "/settings", label: "navSettings", icon: SettingsIcon },
 ] as const
 
 const isActive = (href: string, path: string) => (href === "/" ? path === "/" : path === href || path.startsWith(`${href}/`))
 
-function Badge({ n }: { n: number }) {
+function Badge({ n, sr }: { n: number; sr?: string }) {
   const { t } = useT()
   if (!n) return null
   return (
     <span className="grid h-5 min-w-5 place-items-center rounded-pill bg-primary px-1.5 text-[0.6875rem] leading-none font-semibold text-primary-foreground">
       {n > 99 ? "99+" : n}
-      <span className="sr-only">{t.common.unreadSr}</span>
+      <span className="sr-only">{sr ?? t.common.unreadSr}</span>
     </span>
   )
 }
@@ -56,12 +58,14 @@ export type TopNavProps = {
   picture?: string | null
   email: string
   unread: number
+  /** People FChat still owes the first message to: the /cola badge. */
+  queued?: number
   logout: () => Promise<void>
   /** Only for the /design page: in the app it comes from the URL. */
   current?: string
 }
 
-export function TopNav({ username, picture, email, unread, logout, current }: TopNavProps) {
+export function TopNav({ username, picture, email, unread, queued = 0, logout, current }: TopNavProps) {
   const { t } = useT()
   const path = useLocalPath()
   const here = current ?? path
@@ -93,6 +97,7 @@ export function TopNav({ username, picture, email, unread, logout, current }: To
                     <span className="hidden lg:inline">{t.common[item.label]}</span>
                     <span className="lg:hidden">{item.label === "navAutomations" ? t.common.navAutomationsShort : t.common[item.label]}</span>
                     {item.href === "/inbox" && <Badge n={unread} />}
+                    {item.href === "/cola" && <Badge n={queued} sr={t.common.queuedSr} />}
                   </Link>
                 </li>
               )
@@ -161,6 +166,7 @@ export function TopNav({ username, picture, email, unread, logout, current }: To
                         <item.icon className="size-4" aria-hidden />
                         <span className="flex-1">{t.common[item.label]}</span>
                         {item.href === "/inbox" && <Badge n={unread} />}
+                        {item.href === "/cola" && <Badge n={queued} sr={t.common.queuedSr} />}
                       </Link>
                     </li>
                   )

@@ -6,14 +6,20 @@ import { Logo } from "@/components/mc/logo"
 import { TopNav } from "@/components/mc/top-nav"
 import { fmt } from "@/lib/i18n/locale"
 import { getT } from "@/server/i18n"
+import { getDb } from "@/server/db"
 import { listAccounts, unreadTotal } from "@/server/queries"
+import { queueCount } from "@/server/queue"
 import { requireUser } from "@/server/session"
 import { runWorkflowUrl, updateInfo } from "@/server/update"
 import { logout } from "./actions"
 
 async function Nav() {
   const user = await requireUser()
-  const [accounts, unread] = await Promise.all([listAccounts(user.id), unreadTotal(user.id)])
+  const [accounts, unread, queued] = await Promise.all([
+    listAccounts(user.id),
+    unreadTotal(user.id),
+    getDb().then((db) => queueCount(db, user.id)),
+  ])
   const acc = accounts[0]
   return (
     <TopNav
@@ -21,6 +27,7 @@ async function Nav() {
       picture={acc?.profile_pic_url ?? null}
       email={user.email}
       unread={unread}
+      queued={queued}
       logout={logout}
     />
   )

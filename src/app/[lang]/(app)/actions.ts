@@ -32,6 +32,21 @@ export async function setAutomationStatus(automationId: string, status: "live" |
   refresh()
 }
 
+/** "Skip comments already answered": read live by the engine, so it also applies to runs in line. */
+export async function setSkipReplied(automationId: string, on: boolean) {
+  const user = await requireUser()
+  const db = await getDb()
+  const [a] = await db.query<{ id: string }>(
+    `update automations a set skip_replied = $3
+     from ig_accounts acc
+     where a.id = $2 and acc.id = a.ig_account_id and acc.user_id = $1
+     returning a.id`,
+    [user.id, automationId, Boolean(on)],
+  )
+  if (!a) throw new Error((await getActionT()).t.common.notFound)
+  refresh()
+}
+
 export async function resubscribeWebhooks(accountId: string) {
   const user = await requireUser()
   const db = await getDb()

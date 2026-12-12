@@ -15,6 +15,7 @@ import { fmt, quote } from "@/lib/i18n/locale"
 import type { Graph, SendMessageNode } from "@/server/engine/graph"
 import { StatusToggle } from "../status-toggle"
 import { DeleteAutomationButton } from "../delete-button"
+import { SkipRepliedToggle } from "../skip-replied-toggle"
 
 export const generateMetadata = pageTitle((t) => t.automations.title)
 
@@ -60,6 +61,12 @@ async function Detail({ params }: { params: PageProps<"/[lang]/automations/[id]"
             { label: t.fLink, value: f.link_sent ?? 0 },
           ]}
         />
+      </section>
+      <section aria-labelledby="ajustes" className="grid gap-3">
+        <h2 id="ajustes" className="text-lg">
+          {t.settingsTitle}
+        </h2>
+        <SkipRepliedToggle id={a.id} on={a.skip_replied} />
       </section>
       <section aria-labelledby="mensajes" className="grid gap-3">
         <h2 id="mensajes" className="text-lg">

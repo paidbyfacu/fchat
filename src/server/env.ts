@@ -29,20 +29,21 @@ export const env = {
   /** Secret for /api/cron. Vercel sends it automatically if the variable is named CRON_SECRET. */
   cronSecret: () => process.env.CRON_SECRET,
   /**
-   * Own cap of private replies per account, below Meta's 750 per hour. While there is room
-   * they go out right away; past it they line up and go out as slots free up.
+   * Own cap of private replies per account, 200 per hour: Meta throttled a real account at
+   * about 130 per hour, far below its documented 750. While there is room they go out right
+   * away; past it they line up and go out as slots free up.
    */
   privateReplyCaps: () => ({
     perMinute: positiveInt(process.env.IG_PRIVATE_REPLIES_PER_MINUTE, 40),
-    perHour: positiveInt(process.env.IG_PRIVATE_REPLIES_PER_HOUR, 650),
+    perHour: positiveInt(process.env.IG_PRIVATE_REPLIES_PER_HOUR, 200),
   }),
   /**
    * Random gap between private replies, in seconds: each one goes out between min and max
    * seconds after the previous one, so they never come in bursts. 0 and 0 turns it off.
    */
   privateReplyGap: () => {
-    const min = nonNegative(process.env.IG_PRIVATE_REPLY_GAP_MIN_SEC, 5)
-    const max = nonNegative(process.env.IG_PRIVATE_REPLY_GAP_MAX_SEC, 60)
+    const min = nonNegative(process.env.IG_PRIVATE_REPLY_GAP_MIN_SEC, 1)
+    const max = nonNegative(process.env.IG_PRIVATE_REPLY_GAP_MAX_SEC, 8)
     return { min: Math.min(min, max), max: Math.max(min, max) }
   },
   /** Instagram token pasted by hand, without OAuth. */

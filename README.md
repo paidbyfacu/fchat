@@ -64,6 +64,8 @@ FChat runs on your own Vercel account with your own Meta app. No subscription, n
 - **Ask for a follow.** Before sending the link, FChat checks whether the person follows you. If not, it asks them to follow and shows a **Following** button. You can require the follow, or ask a set number of times and send the link anyway.
 - **Public reply under the comment.** Up to 10 variants picked at random, so Instagram does not flag it as spam.
 - **Inbox.** All your conversations in one place: open, closed, unread and starred, with reminders, internal notes and manual replies from the dashboard.
+- **Queue.** Everyone still waiting for their first DM, in the order they will get it, live. It shows whether Instagram is throttling your account and how close you are to your hourly cap, and lets you filter by post, prioritize a post or remove people by hand.
+- **Skip comments already answered.** Optionally, FChat leaves out comments you already answered yourself, under the comment or from the Inbox.
 - **Templates.** Pick a template, change the keyword and the link, and turn it on.
 - **Stats.** How many people commented, got the message, tapped the button, followed you and received the link.
 - **Retries.** If Instagram rate-limits a send, FChat tries again later on the same step, without repeating messages.

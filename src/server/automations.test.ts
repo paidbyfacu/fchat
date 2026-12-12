@@ -25,6 +25,9 @@ function fakeIg() {
       publicReplies.push({ commentId, text })
       return { id: `r${publicReplies.length}` }
     },
+    async getCommentReplies() {
+      return []
+    },
     async getProfile() {
       return { is_user_follow_business: true }
     },

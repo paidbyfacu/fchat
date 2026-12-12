@@ -57,8 +57,8 @@ export async function listAutomations(userId: string) {
 
 export async function getAutomation(userId: string, id: string) {
   const db = await getDb()
-  const [a] = await db.query<AutomationRow & { graph: unknown }>(
-    `select a.id, a.name, a.status, a.updated_at, acc.username, v.graph,
+  const [a] = await db.query<AutomationRow & { graph: unknown; skip_replied: boolean }>(
+    `select a.id, a.name, a.status, a.updated_at, acc.username, v.graph, a.skip_replied,
        t.keywords_include keywords, t.post_scope, t.media_ids, 0 triggered_7d, 0 link_sent_7d
      from automations a
      join ig_accounts acc on acc.id = a.ig_account_id

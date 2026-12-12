@@ -28,7 +28,7 @@ async function deps() {
     caps: env.privateReplyCaps(),
     // 0.2 to 0.9 s before each private reply: bursts look less like a bot and nobody notices
     jitter: () => 200 + Math.random() * 700,
-    // 5 to 60 s between private replies by default: a steady, irregular pace like a person's
+    // 1 to 8 s between private replies by default: a steady, irregular pace like a person's
     gap: () => (gap.min + Math.random() * (gap.max - gap.min)) * 1000,
   }
 }

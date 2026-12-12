@@ -104,6 +104,8 @@ type SendKind = "private_reply" | "dm"
 const pauseKey = (accountId: string, kind: SendKind) => `ig_paused_until:${accountId}:${kind}`
 const strikesKey = (accountId: string, kind: SendKind) => `ig_pause_strikes:${accountId}:${kind}`
 const slowKey = (accountId: string) => `ig_slow_until:${accountId}`
+/** When the current pause started: the first strike in a row. Only for the queue panel. */
+const sinceKey = (accountId: string, kind: SendKind) => `ig_paused_since:${accountId}:${kind}`
 
 export const pauseMinutes = (strikes: number) =>
   Math.min(RATE_LIMIT_PAUSE_MAX_MIN, RATE_LIMIT_PAUSE_MIN * 2 ** Math.max(0, strikes - 1))
@@ -123,6 +125,15 @@ async function pauseSends(db: Db, accountId: string, kind: SendKind, until: Date
      on conflict (key) do update set updated_at = now(),
        value = greatest(app_settings.value::timestamptz, excluded.value::timestamptz)::text`,
     [pauseKey(accountId, kind), until.toISOString()],
+  )
+}
+
+/** Remembers when this pause started; later strikes of the same pause keep the first time. */
+async function markPauseStart(db: Db, accountId: string, kind: SendKind, now: Date, strikes: number) {
+  await db.query(
+    `insert into app_settings (key, value) values ($1, $2)
+     on conflict (key) do update set updated_at = now(), value = excluded.value where $3::boolean`,
+    [sinceKey(accountId, kind), now.toISOString(), strikes <= 1],
   )
 }
 
@@ -174,7 +185,7 @@ async function passGate(db: Db, accountId: string, kind: SendKind, now: Date): P
 /** The probe went out: the pause and its strikes are over, and a recent pause starts the slow exit. */
 async function endPause(ctx: Ctx, kind: SendKind, pausedTill: Date, now: Date) {
   const acc = ctx.account.id
-  await ctx.db.query(`delete from app_settings where key = any($1)`, [[pauseKey(acc, kind), strikesKey(acc, kind)]])
+  await ctx.db.query(`delete from app_settings where key = any($1)`, [[pauseKey(acc, kind), strikesKey(acc, kind), sinceKey(acc, kind)]])
   const recent = now.getTime() - pausedTill.getTime() < 6 * HOUR
   if (kind === "private_reply" && recent) {
     const until = new Date(now.getTime() + SLOW_MS)
@@ -190,12 +201,25 @@ async function endPause(ctx: Ctx, kind: SendKind, pausedTill: Date, now: Date) {
 }
 
 /**
- * Own cap of private replies per account, below Meta's limit of 750 per hour, so FChat never
- * reaches it nor looks like a spam burst. While there is room each one goes out right away;
+ * Own cap of private replies per account, 200 per hour: Meta throttled a real account at about
+ * 130 per hour, far below its documented 750, so the cap stays well under that and never
+ * lets it look like a spam burst. While there is room each one goes out right away;
  * past it, the runs line up and go out one by one, in comment order, as slots free up.
  */
-export const PRIVATE_REPLY_CAPS = { perMinute: 40, perHour: 650 }
+export const PRIVATE_REPLY_CAPS = { perMinute: 40, perHour: 200 }
 const tailKey = (accountId: string) => `ig_cap_next:${accountId}`
+
+/** The app_settings keys that hold an account's send state, for the queue panel to read. */
+export const sendStateKeys = (accountId: string) => ({
+  pausedPrivate: pauseKey(accountId, "private_reply"),
+  pausedDm: pauseKey(accountId, "dm"),
+  strikesPrivate: strikesKey(accountId, "private_reply"),
+  strikesDm: strikesKey(accountId, "dm"),
+  sincePrivate: sinceKey(accountId, "private_reply"),
+  sinceDm: sinceKey(accountId, "dm"),
+  slow: slowKey(accountId),
+  tail: tailKey(accountId),
+})
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -523,6 +547,9 @@ async function onInboundText(deps: EngineDeps, account: Account, token: string, 
     return
   }
 
+  // read before the cancel below, which would end some of these runs
+  const pending = await pendingComments(db, account, contact, trigger)
+
   // a live run of this automation, as one waiting for the tap of a comment, gives way to this one
   await db.query(
     `update flow_runs set status = 'cancelled', finished_at = now()
@@ -539,8 +566,87 @@ async function onInboundText(deps: EngineDeps, account: Account, token: string, 
     if (isUnique(e)) return // another worker started it at the same time
     throw e
   }
+  const handed = await handOverComments(db, run, pending)
   await event(db, run, "triggered")
   await advance({ ...deps, account, token, graph: auto.graph, contact, run }, start, null)
+  if (handed.length) await replyHandedComments(deps, token, run.id, contact, handed)
+}
+
+type PendingComment = {
+  id: string
+  comment_id: string
+  text: string
+  run_id: string
+  automation_id: string
+  replies: string[] | null
+  saved: unknown
+}
+
+/**
+ * Comments of this person with the same word that still wait for their first message, as one
+ * held by Meta's limit: the queue. The DM keyword already gives them what they asked for.
+ */
+async function pendingComments(db: Db, account: Account, contact: Contact, trigger: Trigger): Promise<PendingComment[]> {
+  const rows = await db.query<PendingComment>(
+    `select ce.id, ce.comment_id, ce.text, r.id as run_id, r.automation_id, t.public_replies as replies,
+            a.wizard->'publicReplies'->'texts' as saved
+     from comment_events ce
+     join flow_runs r on r.comment_event_id = ce.id and r.status in ('running','waiting')
+     left join triggers t on t.id = ce.trigger_id
+     left join automations a on a.id = r.automation_id
+     where ce.ig_account_id = $1 and ce.contact_id = $2 and ce.status = 'matched'`,
+    [account.id, contact.id],
+  )
+  return rows.filter((c) => textMatches(trigger, c.text))
+}
+
+/**
+ * Those comments leave the queue: their runs end, so no private reply goes out later, and the
+ * comment turns "replied", which keeps its slot in one_reply_per_person_per_post. Returns the
+ * ones this call took, so a private reply that went out at the same moment is left alone.
+ */
+async function handOverComments(db: Db, run: Run, pending: PendingComment[]): Promise<PendingComment[]> {
+  if (!pending.length) return []
+  await db.query(
+    `update flow_runs set status = 'cancelled', finished_at = now(), error = $2
+     where id = any($1::uuid[]) and status in ('running','waiting')`,
+    [pending.map((c) => c.run_id), JSON.stringify({ via_dm: run.id })],
+  )
+  const taken = await db.query<{ id: string }>(
+    `update comment_events set status = 'replied', error = $2, updated_at = now()
+     where id = any($1::uuid[]) and status = 'matched' returning id`,
+    [pending.map((c) => c.id), JSON.stringify({ via_dm: run.id })],
+  )
+  const ids = new Set(taken.map((t) => t.id))
+  return pending.filter((c) => ids.has(c.id))
+}
+
+/**
+ * A reply under each handed-over comment, only once the DM went out. It uses the automation's
+ * public replies and, when they are off, the texts saved in its wizard, so the comment does not
+ * look ignored. If it fails, nothing stops.
+ */
+async function replyHandedComments(deps: EngineDeps, token: string, runId: string, contact: Contact, handed: PendingComment[]) {
+  const [r] = await deps.db.query<{ sent: boolean }>(`select coalesce((vars->>'dm_sent')::boolean, false) sent from flow_runs where id = $1`, [runId])
+  if (!r?.sent) {
+    deps.log?.("public reply after dm skipped, dm not sent yet", { run: runId })
+    return
+  }
+  for (const c of handed) {
+    const texts = (c.replies?.length ? c.replies : Array.isArray(c.saved) ? c.saved : [])
+      .filter((x): x is string => typeof x === "string")
+      .map((x) => x.trim())
+      .filter(Boolean)
+    if (!texts.length) continue
+    const text = texts[Math.floor(Math.random() * texts.length)]
+    try {
+      const res = await deps.ig.replyToComment(token, c.comment_id, text)
+      await deps.db.query(`update comment_events set public_reply_id = $2 where id = $1`, [c.id, res.id])
+      await event(deps.db, { id: c.run_id, automation_id: c.automation_id, contact_id: contact.id } as Run, "public_replied")
+    } catch (e) {
+      deps.log?.("public reply failed", { comment: c.comment_id, error: String(e) })
+    }
+  }
 }
 
 /** The DM keyword trigger of a live automation that this text fires; the oldest wins. */
@@ -610,14 +716,16 @@ async function send(ctx: Ctx, node: SendMessageNode): Promise<boolean> {
   const { db, ig } = ctx
   const now = (ctx.now ?? (() => new Date()))()
   let recipient: IgRecipient
+  let comment: { comment_id: string; created_at: Date; public_reply_id: string | null } | undefined
   if (node.private_reply) {
-    const [ce] = await db.query<{ comment_id: string; created_at: Date }>(
-      `select comment_id, created_at from comment_events where id = $1`,
+    const [ce] = await db.query<{ comment_id: string; created_at: Date; public_reply_id: string | null }>(
+      `select comment_id, created_at, public_reply_id from comment_events where id = $1`,
       [ctx.run.comment_event_id],
     )
     if (!ce) return fail(ctx, "private reply without a comment")
     if (now.getTime() - ce.created_at.getTime() > PRIVATE_REPLY_MS) return expire(ctx, "more than 7 days have passed since the comment")
     recipient = { comment_id: ce.comment_id }
+    comment = ce
   } else {
     const [c] = await db.query<Contact>(`select id, igsid, last_inbound_at from contacts where id = $1`, [ctx.contact.id])
     if (!c.last_inbound_at || now.getTime() - c.last_inbound_at.getTime() > WINDOW_MS) {
@@ -631,6 +739,11 @@ async function send(ctx: Ctx, node: SendMessageNode): Promise<boolean> {
   const gate = await passGate(db, ctx.account.id, kind, now)
   if ("hold" in gate) return hold(ctx, node, gate.hold, { message: "Meta limit: waiting for the pause to end", paused: true })
   const probe = gate.probe
+  // checked here, after the pause and before the line: a skipped comment never takes a turn
+  if (comment && (await alreadyAnswered(ctx, comment, now))) {
+    if (probe) await giveBackProbe(db, ctx.account.id, kind, probe, now)
+    return skipAnswered(ctx)
+  }
   if (probe) {
     // the probe skips the line, it is a single send, but it still counts for the cap
     if (node.private_reply) await db.query(`insert into send_log (ig_account_id, kind, at) values ($1, 'private_reply', $2)`, [ctx.account.id, now])
@@ -679,6 +792,7 @@ async function send(ctx: Ctx, node: SendMessageNode): Promise<boolean> {
       const minutes = Math.max(e.retryAfterMin ?? 0, pauseMinutes(strikes))
       const until = new Date(now.getTime() + minutes * 60_000)
       await pauseSends(db, ctx.account.id, kind, until)
+      await markPauseStart(db, ctx.account.id, kind, now, strikes)
       ctx.log?.("meta limit, sends paused", { kind, strikes, minutes, until: until.toISOString(), error: err.message })
       return hold(ctx, node, until, err)
     }
@@ -707,6 +821,58 @@ async function send(ctx: Ctx, node: SendMessageNode): Promise<boolean> {
     await event(db, ctx.run, "failed")
     return fail(ctx, err.message)
   }
+}
+
+/**
+ * Whether the account already answered this comment, for automations with "skip comments
+ * already answered" on: a reply under the comment from the account, other than FChat's own
+ * public reply, or a message sent by hand from the inbox after the comment. Read live, so
+ * runs already in line obey the switch too. If Instagram cannot be asked, it sends as usual.
+ */
+async function alreadyAnswered(ctx: Ctx, ce: { comment_id: string; created_at: Date; public_reply_id: string | null }, now: Date) {
+  const [a] = await ctx.db.query<{ skip_replied: boolean }>(`select skip_replied from automations where id = $1`, [ctx.run.automation_id])
+  if (!a?.skip_replied) return false
+  const [human] = await ctx.db.query(
+    `select 1 from messages where contact_id = $1 and direction = 'out' and sent_by = 'human' and kind <> 'note' and error is null
+       and created_at >= $2 and created_at <= $3 limit 1`,
+    [ctx.contact.id, ce.created_at, now],
+  )
+  if (human) return true
+  try {
+    const replies = await ctx.ig.getCommentReplies(ctx.token, ce.comment_id)
+    const own = ctx.account.username.toLowerCase()
+    return replies.some(
+      (r) =>
+        r.id !== ce.public_reply_id &&
+        (r.from?.id === ctx.account.ig_user_id || (r.from?.username ?? r.username ?? "").toLowerCase() === own),
+    )
+  } catch (e) {
+    ctx.log?.("could not check the comment's replies, sending", { run: ctx.run.id, error: String(e) })
+    return false
+  }
+}
+
+async function skipAnswered(ctx: Ctx): Promise<false> {
+  const why = "the comment was already answered"
+  await ctx.db.query(`update comment_events set status = 'ignored', error = $2, updated_at = now() where id = $1`, [
+    ctx.run.comment_event_id,
+    JSON.stringify({ message: why, skipped: true }),
+  ])
+  await finish(ctx.db, ctx.run.id, "cancelled", why)
+  ctx.log?.("skipped, comment already answered", { run: ctx.run.id })
+  return false
+}
+
+/**
+ * A probe that did not go out to Meta gives the pause back as it was, so the next run in line
+ * can probe right away instead of waiting for the lease. It never shortens a newer pause.
+ */
+async function giveBackProbe(db: Db, accountId: string, kind: SendKind, pausedTill: Date, now: Date) {
+  await db.query(`update app_settings set value = $2, updated_at = now() where key = $1 and value::timestamptz <= $3`, [
+    pauseKey(accountId, kind),
+    pausedTill.toISOString(),
+    new Date(now.getTime() + PROBE_LEASE_MS),
+  ])
 }
 
 /**
@@ -768,7 +934,7 @@ async function event(db: Db, run: Run, step: string) {
   ])
 }
 
-async function finish(db: Db, runId: string, status: "done" | "expired" | "failed", error?: string) {
+async function finish(db: Db, runId: string, status: "done" | "expired" | "failed" | "cancelled", error?: string) {
   await db.query(
     `update flow_runs set status = $2, finished_at = now(), waiting_for = null, error = $3 where id = $1`,
     [runId, status, error ? JSON.stringify({ message: error }) : null],
@@ -796,7 +962,7 @@ export async function resumeDueRuns(deps: EngineDeps, limit = 10): Promise<numbe
     const [run] = await db.query<Run>(
       `update flow_runs set status = 'running', waiting_for = null, resume_at = null
        where id = (select id from flow_runs where status = 'waiting' and waiting_for = 'time' and resume_at <= $1
-                   order by resume_at, started_at limit 1 for update skip locked)
+                   order by priority_at desc nulls last, resume_at, started_at limit 1 for update skip locked)
        returning *`,
       [now],
     )

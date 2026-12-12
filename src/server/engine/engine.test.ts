@@ -2,10 +2,11 @@ import { createHmac, randomBytes } from "node:crypto"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { openDb, type Db } from "../db"
 import { encrypt, verifyMetaSignature } from "../crypto"
-import { IgError, type IgMessage, type IgRecipient, type InstagramClient } from "../instagram"
+import { IgError, type IgCommentReply, type IgMessage, type IgRecipient, type InstagramClient } from "../instagram"
 import { matchesKeyword } from "@/lib/keywords"
 import { commentToDmGraph, payloadFor } from "./graph"
 import { ingest, toIngestItems } from "./ingest"
+import { queueCount } from "../queue"
 import {
   SLOW_CAPS,
   hasHeldRuns,
@@ -26,8 +27,17 @@ function fakeInstagram(follows: () => boolean) {
   const sent: Sent[] = []
   const failures: Error[] = []
   const replies: { commentId: string; text: string }[] = []
+  // replies already under each comment, as Instagram would list them; "fail" makes the read throw
+  const existing: Record<string, IgCommentReply[] | "fail"> = {}
+  const repliesRead: string[] = []
   let n = 0
   const ig: InstagramClient = {
+    async getCommentReplies(_t, commentId) {
+      repliesRead.push(commentId)
+      const r = existing[commentId]
+      if (r === "fail") throw new Error("network")
+      return r ?? []
+    },
     async sendMessage(_t, _ig, recipient, message) {
       const f = failures.shift()
       if (f) throw f
@@ -55,7 +65,7 @@ function fakeInstagram(follows: () => boolean) {
       return { access_token: "nuevo", expires_in: 5_000_000 }
     },
   }
-  return { ig, sent, failures, replies }
+  return { ig, sent, failures, replies, existing, repliesRead }
 }
 
 async function setup(db: Db, { status = "live", maxFollowAsks = 3, publicReplies = [] as string[] } = {}) {
@@ -559,6 +569,90 @@ describe("engine", () => {
     expect(run.status).toBe("expired")
   })
 
+  describe("skip comments already answered", () => {
+    const skipOn = (automationId: string) => db.query(`update automations set skip_replied = true where id = $1`, [automationId])
+
+    it("on: a comment the account already answered is skipped; one it did not answer gets the DM", async () => {
+      const { automationId } = await setup(db)
+      await skipOn(automationId)
+      ig.existing.c1 = [{ id: "x1", from: { id: "otro", username: "alguien_mas" } }, { id: "x2", from: { id: IG_ID, username: "micuenta" } }]
+      ig.existing.c2 = [{ id: "x3", from: { id: "otro", username: "alguien_mas" } }]
+      ig.existing.c3 = [{ id: "x4", username: "MiCuenta" }]
+      await hook(commentHook("c1", "link", "u1"))
+      await hook(commentHook("c2", "link", "u2"))
+      await hook(commentHook("c3", "link", "u3"))
+      expect(ig.sent.map((s) => s.recipient)).toEqual([{ comment_id: "c2" }])
+      const runs = await db.query(
+        `select ce.comment_id, ce.status ce_status, r.status, r.error->>'message' why
+         from flow_runs r join comment_events ce on ce.id = r.comment_event_id order by ce.comment_id`,
+      )
+      expect(runs).toEqual([
+        { comment_id: "c1", ce_status: "ignored", status: "cancelled", why: "the comment was already answered" },
+        { comment_id: "c2", ce_status: "replied", status: "waiting", why: null },
+        { comment_id: "c3", ce_status: "ignored", status: "cancelled", why: "the comment was already answered" },
+      ])
+      // skipped comments never took a turn in the line
+      const [{ n }] = await db.query<{ n: number }>(`select count(*)::int n from send_log`)
+      expect(n).toBe(1)
+    })
+
+    it("off, the default: it replies even if the account already answered, without asking Instagram", async () => {
+      await setup(db)
+      ig.existing.c1 = [{ id: "x1", from: { id: IG_ID } }]
+      await hook(commentHook("c1", "link"))
+      expect(ig.sent).toHaveLength(1)
+      expect(ig.repliesRead).toEqual([])
+    })
+
+    it("on: if the replies cannot be read, it sends as usual", async () => {
+      const { automationId } = await setup(db)
+      await skipOn(automationId)
+      ig.existing.c1 = "fail"
+      await hook(commentHook("c1", "link"))
+      expect(ig.sent).toHaveLength(1)
+    })
+
+    it("on: a message sent by hand from the inbox after the comment counts as answered, a note does not", async () => {
+      const { automationId, accountId } = await setup(db)
+      await skipOn(automationId)
+      let clock = new Date()
+      deps.now = () => clock
+      ig.failures.push(new IgError("The rate limit has exceeded", 400, 4))
+      await hook(commentHook("c1", "link", "u1"))
+      await hook(commentHook("c2", "link", "u2"))
+      const contact = async (igsid: string) =>
+        (await db.query<{ id: string }>(`select id from contacts where ig_account_id = $1 and igsid = $2`, [accountId, igsid]))[0].id
+      await db.query(`insert into messages (contact_id, direction, kind, body, sent_by) values ($1, 'out', 'text', '"hola"', 'human')`, [
+        await contact("u1"),
+      ])
+      await db.query(`insert into messages (contact_id, direction, kind, body, sent_by) values ($1, 'out', 'note', '"nota"', 'human')`, [
+        await contact("u2"),
+      ])
+      clock = new Date(clock.getTime() + 4 * 60_000)
+      await resumeDueRuns(deps)
+      expect(ig.sent.map((s) => s.recipient)).toEqual([{ comment_id: "c2" }])
+    })
+
+    it("on: works for runs already waiting, and a skipped probe gives the pause back so the next one probes right away", async () => {
+      const { automationId } = await setup(db)
+      let clock = new Date()
+      deps.now = () => clock
+      ig.failures.push(new IgError("The rate limit has exceeded", 400, 4))
+      for (let i = 1; i <= 3; i++) await hook(commentHook(`c${i}`, "link", `u${i}`))
+      expect(ig.sent).toHaveLength(0)
+      // while they wait, the account answers c1 by hand and turns the switch on
+      ig.existing.c1 = [{ id: "x1", from: { id: IG_ID } }]
+      await skipOn(automationId)
+      clock = new Date(clock.getTime() + 4 * 60_000)
+      await resumeDueRuns(deps)
+      expect(ig.sent.map((s) => s.recipient)).toEqual([{ comment_id: "c2" }, { comment_id: "c3" }])
+      const [r1] = await db.query(
+        `select r.status from flow_runs r join comment_events ce on ce.id = r.comment_event_id where ce.comment_id = 'c1'`,
+      )
+      expect(r1.status).toBe("cancelled")
+    })
+  })
+
   it("a payload with an unexpected shape breaks nothing", async () => {
     await setup(db)
     await hook(tapHook("u1", "cualquier-cosa", "t1"))
@@ -841,6 +935,89 @@ describe("DM keyword", () => {
     // the old button no longer does anything
     await hook(tapHook("u1", postbackPayload(ig.sent[0].message), "t1"))
     expect(ig.sent).toHaveLength(2)
+  })
+
+  const owner = async () => (await db.query<{ id: string }>(`select id from users limit 1`))[0].id
+
+  /** A comment held by Meta's limit: it waits in the queue without a private reply. */
+  async function heldComment(id: string, text: string, from = "u1", media = "media1") {
+    ig.failures.push(new IgError("The rate limit has exceeded", 400, 4))
+    await hook(commentHook(id, text, from, media))
+    // with the pause already on, Meta is not called: the failure must not reach the next send
+    ig.failures.length = 0
+  }
+
+  it("a DM with the word answers the earlier comment still in the queue and takes it out", async () => {
+    const variantes = ["¡Te escribí por privado!", "Revisa tus mensajes"]
+    const s = await withDm()
+    await db.query(`update triggers set public_replies = $2 where automation_id = $1 and type = 'comment'`, [s.automationId, variantes])
+    deps.now = () => new Date()
+    await heldComment("c1", "quiero el link")
+    expect(ig.sent).toHaveLength(0)
+    expect(await queueCount(db, await owner())).toBe(1)
+
+    await hook(dmHook("u1", "link", "d1"))
+    // the flow goes by DM, and the comment gets one of the replies
+    expect(ig.sent.map((m) => m.recipient)).toEqual([{ id: "u1" }])
+    expect(textOf(ig.sent[0].message)).toBe("Acá está")
+    expect(ig.replies).toHaveLength(1)
+    expect(ig.replies[0].commentId).toBe("c1")
+    expect(variantes).toContain(ig.replies[0].text)
+    const [ce] = await db.query<{ status: string; public_reply_id: string; error: { via_dm?: string } }>(
+      `select status, public_reply_id, error from comment_events`,
+    )
+    expect(ce).toMatchObject({ status: "replied", public_reply_id: "r1" })
+    expect(ce.error.via_dm).toBeTruthy()
+    expect(await queueCount(db, await owner())).toBe(0)
+    expect(await steps()).toContain("public_replied")
+
+    // when Meta lets private replies through again, that comment gets nothing more
+    deps.now = () => new Date(Date.now() + 2 * 3600_000)
+    await resumeDueRuns(deps)
+    expect(ig.sent).toHaveLength(1)
+    // and a new comment from the same person on that post is still ignored
+    await hook(commentHook("c2", "link otra vez"))
+    expect(ig.sent).toHaveLength(1)
+    expect(ig.replies).toHaveLength(1)
+  })
+
+  it("with public replies off it uses the texts saved in the automation; with none, it only takes it out of the queue", async () => {
+    const s = await withDm()
+    await db.query(`update automations set wizard = $2 where id = $1`, [
+      s.automationId,
+      JSON.stringify({ publicReplies: { on: false, texts: ["Te lo mandé por DM 💌", " "] } }),
+    ])
+    await heldComment("c1", "link")
+    await hook(dmHook("u1", "link", "d1"))
+    expect(ig.replies).toEqual([{ commentId: "c1", text: "Te lo mandé por DM 💌" }])
+
+    await db.query(`update automations set wizard = '{}' where id = $1`, [s.automationId])
+    await heldComment("c2", "link", "u2")
+    await hook(dmHook("u2", "link", "d2"))
+    expect(ig.replies).toHaveLength(1)
+    expect(await queueCount(db, await owner())).toBe(0)
+  })
+
+  it("only DM, or a comment with another word, works as before", async () => {
+    const s = await withDm()
+    // another automation with its own word, whose comment waits in the queue
+    const [{ live_version_id }] = await db.query<{ live_version_id: string }>(`select live_version_id from automations where id = $1`, [s.automationId])
+    const [other] = await db.query<{ id: string }>(
+      `insert into automations (ig_account_id, name, status, live_version_id) values ($1, 'Otra', 'live', $2) returning id`,
+      [s.accountId, live_version_id],
+    )
+    await db.query(
+      `insert into triggers (automation_id, ig_account_id, type, post_scope, keywords_include, keywords_exclude, match, is_active, public_replies)
+       values ($1, $2, 'comment', 'any', '{guia}', '{}', 'contains', true, '{Listo}')`,
+      [other.id, s.accountId],
+    )
+    await heldComment("c1", "la guia porfa")
+    await hook(dmHook("u1", "link", "d1"))
+    expect(ig.sent.map((m) => m.recipient)).toEqual([{ id: "u1" }])
+    expect(ig.replies).toHaveLength(0)
+    const [ce] = await db.query(`select status from comment_events`)
+    expect(ce.status).toBe("matched")
+    expect(await queueCount(db, await owner())).toBe(1)
   })
 })
 

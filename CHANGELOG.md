@@ -2,6 +2,21 @@
 
 All notable changes to FChat. Installations with automatic updates get each version through the **Update FChat** workflow; the version you run is in **Settings › Updates**.
 
+## 1.1.4 · 2026-12-12
+
+### Added
+
+- **Queue page.** A new **Queue** item in the menu, with a counter, lists everyone who commented and is still waiting for their first DM, in the order they will get it: turn, when it goes out, the comment, the post and the automation. It refreshes every few seconds. Filter by post or by state, copy the usernames, or remove people you already sent the link to by hand: they never get the DM, not even if they comment again on that post.
+- **Instagram status on the Queue page.** For each account it always says whether Instagram is throttling private replies or DMs, since when and when the next test send goes out. It also shows the private replies sent in the last hour against your cap and, when the cap is reached, **Hourly limit reached** with a countdown to the next send, so you can tell your own cap apart from an Instagram limit. The latest sends are listed below.
+- **Prioritize post.** With a post selected on the Queue page, **Prioritize post** sends everyone waiting for that post first, then the rest in their usual order. It applies once, to the people waiting at that moment: new comments join the end of the line as usual.
+- **Skip comments already answered.** A new switch in each automation's settings, off by default. When it is on, FChat does not send the private reply to a comment you already answered yourself, under the comment or from the Inbox. It is checked right before sending, so it also applies to people already waiting in line. If Instagram cannot be read at that moment, the DM goes out anyway.
+- **Keyword by DM clears the queue.** If someone who is still waiting in the queue for a comment sends the same keyword by DM, they get the flow by DM right away, leave the queue and never get the private reply too. When the DM goes out, FChat answers under their comment with your public reply texts, if the automation has any.
+
+### Changed
+
+- **Faster gap between private replies:** each one now goes out between 1 and 8 seconds after the previous one, instead of 5 to 60 seconds.
+- **Hourly cap for private replies:** 200 per hour per account by default, instead of 650. Instagram can throttle an account at about 130 per hour, well below its documented 750, so the cap is what holds back a viral post. Change it with `IG_PRIVATE_REPLIES_PER_HOUR`, and the gap with `IG_PRIVATE_REPLY_GAP_MIN_SEC` and `IG_PRIVATE_REPLY_GAP_MAX_SEC`.
+
 ## 1.1.3 · 2026-12-11
 
 ### Changed

@@ -76,11 +76,14 @@ export function regainMinutes(headers: Headers): number | undefined {
   return max
 }
 
+export type IgCommentReply = { id: string; from?: { id?: string; username?: string }; username?: string }
+
 export interface InstagramClient {
   sendMessage(token: string, igUserId: string, recipient: IgRecipient, message: IgMessage): Promise<{ message_id: string }>
   replyToComment(token: string, commentId: string, text: string): Promise<{ id: string }>
+  getCommentReplies(token: string, commentId: string): Promise<IgCommentReply[]>
   getProfile(token: string, igsid: string): Promise<IgProfile>
-  getMedia(token: string, mediaId: string): Promise<{ id: string; timestamp: string }>
+  getMedia(token: string, mediaId: string): Promise<IgMediaItem>
   listMedia(token: string, igUserId: string, after?: string): Promise<{ data: IgMediaItem[]; after?: string }>
   getMe(token: string): Promise<{ user_id: string; username: string; profile_picture_url?: string }>
   subscribe(token: string, igUserId: string, fields: string[]): Promise<void>
@@ -110,8 +113,13 @@ export function httpInstagram(apiVersion: string, fetchImpl: typeof fetch = fetc
     sendMessage: (token, igUserId, recipient, message) =>
       call(token, "POST", `${igUserId}/messages`, undefined, { recipient, message }),
     replyToComment: (token, commentId, text) => call(token, "POST", `${commentId}/replies`, { message: text }),
+    getCommentReplies: async (token, commentId) => {
+      const r = await call<{ data?: IgCommentReply[] }>(token, "GET", `${commentId}/replies`, { fields: "id,from,username", limit: "50" })
+      return r.data ?? []
+    },
     getProfile: (token, igsid) => call(token, "GET", igsid, { fields: "username,name,is_user_follow_business" }),
-    getMedia: (token, mediaId) => call(token, "GET", mediaId, { fields: "id,timestamp" }),
+    getMedia: (token, mediaId) =>
+      call(token, "GET", mediaId, { fields: "id,timestamp,caption,media_type,media_product_type,media_url,thumbnail_url,permalink" }),
     listMedia: async (token, igUserId, after) => {
       const r = await call<{ data: IgMediaItem[]; paging?: { cursors?: { after?: string }; next?: string } }>(token, "GET", `${igUserId}/media`, {
         fields: "id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp",
