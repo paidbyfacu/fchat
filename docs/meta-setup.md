@@ -12,6 +12,23 @@ In the dashboard, every value you need to paste in Meta has a **Copy** button an
 
 Meta, Vercel and GitHub change their dashboards often. If a button has a different name, look for the closest one. Screenshots are from November 2026.
 
+## Which login your app uses
+
+Meta offers two ways for an app to connect an Instagram account, and FChat supports both since version 1.2:
+
+| | Unified Login | Instagram Login |
+| --- | --- | --- |
+| For | New Meta apps. It is what Meta recommends now | Apps created before FChat 1.2 |
+| Meta product | Facebook Login for Business, with a configuration | API setup with Instagram login |
+| Needs | A free business portfolio and your Instagram account added to it | Only your Instagram account |
+| What you paste in FChat | App ID, App secret and Configuration ID | Instagram app ID and Instagram app secret |
+| Access | A system-user token that never expires | A token that lasts 60 days and FChat renews every day |
+| Variables | `META_APP_ID`, `META_APP_SECRET`, `META_CONFIG_ID` | `IG_APP_ID`, `IG_APP_SECRET` |
+
+**If you already installed FChat and your account is connected, you do not need to do anything.** Your app keeps using Instagram Login and FChat keeps renewing its access. Both logins can live side by side in the same installation.
+
+If you are creating your Meta app now, follow steps 1, 6 and 7 below and, instead of steps 2 to 5, the section [Unified Login, for new apps](#unified-login-for-new-apps). If your new app still shows **API setup with Instagram login**, you can also use the original steps 2 to 5.
+
 **In this guide**
 
 1. [Prepare your Instagram](#1-prepare-your-instagram)
@@ -21,6 +38,7 @@ Meta, Vercel and GitHub change their dashboards often. If a button has a differe
 5. [Connect your Instagram account](#5-connect-your-instagram-account)
 6. [Publish your app](#6-publish-your-app)
 7. [Create your first automation and test it](#7-create-your-first-automation-and-test-it)
+- [Unified Login, for new apps](#unified-login-for-new-apps)
 - [Troubleshooting](#troubleshooting)
 - [Instagram limits worth knowing](#instagram-limits-worth-knowing)
 
@@ -70,7 +88,7 @@ In Meta you are now in **Use cases** › **Customize**. The top of the left menu
 
 ![API setup with Instagram login, with the app ID and secret](img/meta-07-datos-de-la-app.webp)
 
-Meta shows an orange notice recommending "unified login". FChat uses the setup with Instagram login, which still works: you can ignore that notice.
+Meta shows an orange notice recommending "unified login". These steps use the setup with Instagram login, which still works for apps that have it. For a new app you can use Unified Login instead: see [Unified Login, for new apps](#unified-login-for-new-apps).
 
 Copy these two values from the card at the top:
 
@@ -178,6 +196,66 @@ The `/privacy` and `/data-deletion` pages come with every installation. They are
 
 The full walkthrough, with screenshots of the wizard, the Inbox and the stats, is in the [README](../README.md#step-6-create-your-first-automation).
 
+## Unified Login, for new apps
+
+Unified Login is Meta's Facebook Login for Business with a configuration. It replaces steps 2 to 5 above. Steps 1, 6 and 7 stay the same. In FChat, step 3 of **Connect your accounts** has a **How your app logs in** choice: pick **Unified Login** and the guide in the dashboard switches to these steps.
+
+> There are no screenshots of these screens yet. Meta changes them often: if a name is different, look for the closest one.
+
+### A. Prepare a business portfolio
+
+1. Go to [business.facebook.com](https://business.facebook.com/) and create a **business portfolio** if you do not have one. It is free. Without a portfolio, Meta does not offer Unified Login.
+2. In the portfolio, go to **Settings** › **Accounts** › **Instagram accounts** and add your Instagram account. Log in with it when Meta asks.
+3. If your Instagram account is linked to a Facebook Page, add that Page to the portfolio too, under **Settings** › **Accounts** › **Pages**.
+
+### B. Create your app
+
+1. In [developers.facebook.com/apps](https://developers.facebook.com/apps/), click **Create app**.
+2. Type a name that does not say "Instagram" or "Meta", for example "My replies".
+3. In **Use cases**, under **Business messaging**, select **Manage messaging & content on Instagram**.
+4. In **Business**, **connect your business portfolio**. This is the difference with the original step 2.
+5. Finish with **Next** and **Create app**.
+
+### C. Copy the App ID and App secret
+
+In your app: **App settings** › **Basic**. Copy the **App ID** and the **App secret**, which you see after clicking **Show**. These are the Meta app values, not the Instagram ones.
+
+### D. Create the login configuration
+
+1. Go to **Use cases** › **Manage messaging & content on Instagram** › **API setup with Facebook login**. If Meta asks you to add **Facebook Login for Business**, add it.
+2. Open **Facebook Login for Business** › **Configurations** and click **Create configuration**.
+3. Give it a name, for example "FChat", and choose the **General** login variation.
+4. For the access token type, choose **System-user access token**, and for the expiration, **Never**.
+5. For assets, choose **Instagram accounts** and, if your Instagram is linked to a Facebook Page, **Pages** too.
+6. Tick these permissions. In FChat each one has a copy button:
+   - `instagram_basic`
+   - `instagram_manage_comments`
+   - `instagram_manage_messages`
+   - `pages_show_list`
+   - `pages_read_engagement`
+   - `pages_manage_metadata`
+7. Create the configuration and copy its **Configuration ID**, a long number.
+
+### E. Paste the three values in FChat
+
+In FChat, step 3 of **Connect your accounts**: choose **Unified Login**, paste the **App ID**, the **App secret** and the **Configuration ID**, and click **Save changes**. FChat stores the secret encrypted. If you prefer variables, set `META_APP_ID`, `META_APP_SECRET` and `META_CONFIG_ID` in Vercel: they need to be all three and they take priority over the dashboard and over `IG_APP_ID` and `IG_APP_SECRET`.
+
+### F. Set up the webhook
+
+In **API setup with Facebook login**, open **Configure webhooks** and do the same as in step 4: paste the **Callback URL** and the **Verify token** from FChat, click **Verify and save** and subscribe **comments**, **messages** and **messaging_postbacks**.
+
+### G. Connect your Instagram account
+
+1. In FChat, step 5, copy the **Valid OAuth redirect URI**.
+2. In Meta: **Facebook Login for Business** › **Settings** › **Valid OAuth Redirect URIs**. Paste it and save.
+3. In FChat click **Connect Instagram**. Log in with your Facebook, choose your portfolio and tick your Instagram account. FChat connects every account you tick.
+
+Your account shows up in **Your channels** with **Access never expires**. FChat does not renew this access because it does not need to.
+
+**Connect with a token instead.** In your business portfolio: **Settings** › **Users** › **System users**. Create a system user, assign it your app and your Instagram account, and generate a token with the permissions from part D and no expiration. Paste it in Vercel as `IG_ACCESS_TOKEN`, of type **Secret**, and **Redeploy**. FChat tells the two kinds of tokens apart on its own: Instagram Login tokens start with `IG` and Unified Login ones with `EAA`.
+
+If the account shows **No active notifications** after connecting, click **Reactivate webhooks** under **Your channels**.
+
 ## Troubleshooting
 
 **No message arrives when I comment.**
@@ -193,7 +271,9 @@ The full walkthrough, with screenshots of the wizard, the Inbox and the stats, i
 
 **The webhook does not verify.** The address must end in `/webhook` and the token must be identical to the one in FChat. Your FChat must open in the browser.
 
-**"Connect Instagram" fails.** Check that you pasted the **Instagram** app ID, not the Meta one, and that the redirect URL is saved in Meta exactly as you copied it from FChat. As a fallback, connect with a token as in step 5.
+**"Connect Instagram" fails.** With Instagram Login, check that you pasted the **Instagram** app ID, not the Meta one. With Unified Login it is the other way around: the **App ID** from App settings › Basic, plus the Configuration ID. In both cases the redirect URL must be saved in Meta exactly as you copied it from FChat. As a fallback, connect with a token as in step 5 or part G.
+
+**Unified Login says no Instagram account was granted.** When Meta asks, tick your Instagram account. If it is not in the list, add it to your business portfolio, as in part A, and connect again.
 
 **It asks people to follow even though they already follow you.** Instagram can take a few seconds to report a new follower: have them tap **Following** again. If it never recognizes them, change **Times to ask** in the automation from **Until they follow** to a number, for example 2: after that many asks, the link is sent anyway.
 
@@ -202,5 +282,5 @@ The full walkthrough, with screenshots of the wizard, the Inbox and the stats, i
 - You can send **one private reply per comment**, within 7 days.
 - After that, the conversation continues only if the person replies or taps a button, and within 24 hours of their last message.
 - To know whether someone follows you, Instagram requires that person to have tapped something first. That is why the first message has a button.
-- Instagram access lasts 60 days. FChat renews it on its own every day with the `/api/cron` task.
+- With Instagram Login, access lasts 60 days and FChat renews it on its own every day with the `/api/cron` task. With Unified Login, the system-user access never expires.
 - Without App Review, the app works for the Instagram accounts you connect yourself. To manage other people's accounts, Meta requires an app review.

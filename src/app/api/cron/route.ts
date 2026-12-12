@@ -2,7 +2,7 @@ import { after, connection, NextResponse, type NextRequest } from "next/server"
 import { safeEqual } from "@/server/crypto"
 import { env } from "@/server/env"
 import { getDb } from "@/server/db"
-import { bootstrap, originCandidates, runCycle, wakeTokenOk } from "@/server/worker"
+import { bootstrap, chainAlive, originCandidates, runCycle, wakeTokenOk } from "@/server/worker"
 
 export const maxDuration = 60
 
@@ -17,9 +17,24 @@ export async function GET(req: NextRequest) {
   } else if (!(await claimSlot())) {
     return NextResponse.json({ ok: true, skipped: "ran less than 10 minutes ago" })
   }
+  if (req.nextUrl.searchParams.has("pulse")) return pulse(req)
   await bootstrap()
   const r = await runCycle({ expire: true, refresh: true, drainMs: 40_000, origins: originCandidates(req) })
   return NextResponse.json({ ok: true, ...r })
+}
+
+// /api/cron?pulse: for an external cron that calls every minute, so the queue keeps going
+// out when Vercel cuts the wake-up chain and nobody comments. It answers right away, because
+// those services give up after about 30 s, and drains after. If a link of the chain is
+// already draining it does nothing, and with nothing due soon the cycle ends at once.
+function pulse(req: NextRequest) {
+  const origins = originCandidates(req)
+  after(async () => {
+    if (await chainAlive()) return
+    await bootstrap()
+    await runCycle({ drainMs: 40_000, origins }).catch((e) => console.log("[pulse] cycle failed", String(e)))
+  })
+  return NextResponse.json({ ok: true, pulse: true }, { status: 202 })
 }
 
 // A link of the wake-up chain, see worker.ts: only FChat itself calls it, with a token

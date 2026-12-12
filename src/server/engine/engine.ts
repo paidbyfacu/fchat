@@ -94,11 +94,11 @@ const STRIKE_DEDUPE_MS = 30_000
 /** While the probe is on its way the pause stays on, so no other worker calls Meta at the same time. */
 const PROBE_LEASE_MS = 60_000
 /**
- * Once Meta lets private replies through again, the held runs go out slowly for a while,
+ * Once Meta lets private replies through again, the held runs go out slowly for 35 minutes,
  * so the backlog does not trigger the limit again right away.
  */
 export const SLOW_CAPS = { perMinute: 3, perHour: 100 }
-const SLOW_MS = HOUR
+const SLOW_MS = 35 * 60_000
 
 type SendKind = "private_reply" | "dm"
 const pauseKey = (accountId: string, kind: SendKind) => `ig_paused_until:${accountId}:${kind}`
@@ -201,10 +201,10 @@ async function endPause(ctx: Ctx, kind: SendKind, pausedTill: Date, now: Date) {
 }
 
 /**
- * Own cap of private replies per account, 200 per hour: Meta throttled a real account at about
- * 130 per hour, far below its documented 750, so the cap stays well under that and never
- * lets it look like a spam burst. While there is room each one goes out right away;
- * past it, the runs line up and go out one by one, in comment order, as slots free up.
+ * Own cap of private replies per account, 200 per hour, spread evenly over the hour: well
+ * under Meta's documented 750, though Meta has throttled a real account at about 130 per hour.
+ * While there is room each one goes out right away; past it, the runs line up and go out one
+ * by one, in comment order, as slots free up.
  */
 export const PRIVATE_REPLY_CAPS = { perMinute: 40, perHour: 200 }
 const tailKey = (accountId: string) => `ig_cap_next:${accountId}`
@@ -226,16 +226,34 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
  * Takes a slot for a private reply. Returns null if it can go out now, or the moment its turn
  * comes. A run that already waited in the line keeps its place; a new one goes behind the line.
  */
+/** The caps in force for an account right now: the normal ones, or the slow ones after a Meta pause. */
+async function capsNow(db: Db, accountId: string, caps: { perMinute: number; perHour: number }, now: Date) {
+  const [slow] = await db.query(`select 1 from app_settings where key = $1 and value::timestamptz > $2`, [slowKey(accountId), now])
+  return {
+    perMinute: slow ? Math.min(caps.perMinute, SLOW_CAPS.perMinute) : caps.perMinute,
+    perHour: slow ? Math.min(caps.perHour, SLOW_CAPS.perHour) : caps.perHour,
+  }
+}
+
+/**
+ * Time between two turns of the line: the hourly cap spread evenly over the hour, never less
+ * than the per-minute cap allows. `r` from 0 to 1 varies it between 0.85 and 1.25 of that, so
+ * the pace is irregular but stays under the cap on average. A burst goes out steadily instead
+ * of using up the hour in a few minutes and then waiting.
+ */
+function lineStep(perMinute: number, perHour: number, r: number) {
+  return Math.max((60_000 / perMinute) * 1.1, (HOUR / perHour) * (0.85 + r * 0.4))
+}
+
+/** A stable number from 0 to 1 for a run, so repacking the line gives each one the same spacing every time. */
+const stableRandom = (id: string) => parseInt(id.replace(/-/g, "").slice(-6), 16) / 0xffffff || 0
+
 async function takeSlot(ctx: Ctx, now: Date): Promise<Date | null> {
   const { db } = ctx
   const acc = ctx.account.id
-  const caps = ctx.caps ?? PRIVATE_REPLY_CAPS
-  const [slow] = await db.query(`select 1 from app_settings where key = $1 and value::timestamptz > $2`, [slowKey(acc), now])
-  const perMinute = slow ? Math.min(caps.perMinute, SLOW_CAPS.perMinute) : caps.perMinute
-  const perHour = slow ? Math.min(caps.perHour, SLOW_CAPS.perHour) : caps.perHour
-  const capStep = (60_000 / perMinute) * 1.1
+  const { perMinute, perHour } = await capsNow(db, acc, ctx.caps ?? PRIVATE_REPLY_CAPS, now)
   const gap = Math.max(0, ctx.gap?.() ?? 0)
-  const step = Math.max(capStep, gap)
+  const step = Math.max(lineStep(perMinute, perHour, Math.random()), gap)
   if (!ctx.run.error?.capped) {
     if (gap > 0) {
       // one atomic step: the turn is the last one handed out plus this gap, or now if that
@@ -264,7 +282,76 @@ async function takeSlot(ctx: Ctx, now: Date): Promise<Date | null> {
   await db.query(`delete from send_log where id = $1`, [slot.id])
   const freeAt =
     c.hour > perHour ? new Date(c.first_hour!).getTime() + HOUR : new Date(c.first_minute ?? now).getTime() + 60_000
-  return enqueue(db, acc, new Date(Math.max(freeAt, now.getTime() + 1000)), step)
+  const at = new Date(Math.max(freeAt, now.getTime() + 1000))
+  // a run that already waited in the line keeps its place at the front until a slot frees up;
+  // repackLines then moves the rest behind it. Only a new one goes behind the line.
+  if (ctx.run.error?.capped) return at
+  return enqueue(db, acc, at, step)
+}
+
+/**
+ * Spreads every account's line evenly again, at the pace of the caps in force: comment order,
+ * the prioritized post first, one turn after another. Turns handed out during the slow exit
+ * after a Meta pause, or under a lower cap, are spaced too far apart and would keep going
+ * out slowly for hours; this brings them forward. It never starts before the caps allow,
+ * given what went out in the last minute and hour. Returns how many turns moved.
+ */
+export async function repackLines(deps: EngineDeps): Promise<number> {
+  const { db } = deps
+  const now = (deps.now ?? (() => new Date()))()
+  const accounts = await db.query<{ id: string }>(
+    `select distinct a.ig_account_id as id from flow_runs r join automations a on a.id = r.automation_id
+     where r.status = 'waiting' and r.waiting_for = 'time' and r.error->>'capped' = 'true'`,
+  )
+  let moved = 0
+  for (const { id } of accounts) moved += await repackLine(db, id, deps.caps ?? PRIVATE_REPLY_CAPS, now)
+  return moved
+}
+
+async function repackLine(db: Db, accountId: string, caps: { perMinute: number; perHour: number }, now: Date): Promise<number> {
+  const { perMinute, perHour } = await capsNow(db, accountId, caps, now)
+  return db.tx(async (q) => {
+    const line = await q.query<{ id: string; resume_at: Date }>(
+      `select r.id, r.resume_at from flow_runs r join automations a on a.id = r.automation_id
+       where a.ig_account_id = $1 and r.status = 'waiting' and r.waiting_for = 'time'
+         and r.resume_at is not null and r.error->>'capped' = 'true'
+       order by r.priority_at desc nulls last, r.started_at
+       for update of r skip locked`,
+      [accountId],
+    )
+    if (!line.length) return 0
+    const sent = (
+      await q.query<{ at: Date }>(
+        `select at from send_log where ig_account_id = $1 and kind = 'private_reply'
+           and at > $2::timestamptz - interval '1 hour' order by at`,
+        [accountId, now],
+      )
+    ).map((r) => new Date(r.at).getTime())
+    const minute = sent.filter((t) => t > now.getTime() - 60_000)
+    let t = now.getTime()
+    if (sent.length) t = Math.max(t, sent[sent.length - 1] + lineStep(perMinute, perHour, stableRandom(line[0].id)))
+    if (sent.length >= perHour) t = Math.max(t, sent[sent.length - perHour] + HOUR)
+    if (minute.length >= perMinute) t = Math.max(t, minute[minute.length - perMinute] + 60_000)
+    const moved: { id: string; at: Date }[] = []
+    for (let i = 0; i < line.length; i++) {
+      if (i > 0) t += lineStep(perMinute, perHour, stableRandom(line[i].id))
+      if (Math.abs(new Date(line[i].resume_at).getTime() - t) > 1000) moved.push({ id: line[i].id, at: new Date(t) })
+    }
+    if (moved.length) {
+      await q.query(
+        `update flow_runs r set resume_at = v.at
+         from unnest($1::uuid[], $2::timestamptz[]) as v(id, at) where r.id = v.id`,
+        [moved.map((m) => m.id), moved.map((m) => m.at)],
+      )
+    }
+    // new comments go behind the last turn
+    await q.query(
+      `insert into app_settings (key, value) values ($1, $2)
+       on conflict (key) do update set value = excluded.value, updated_at = now()`,
+      [tailKey(accountId), new Date(t).toISOString()],
+    )
+    return moved.length
+  })
 }
 
 /** Next turn of the line: never before freeAt and one step after the last one handed out. */

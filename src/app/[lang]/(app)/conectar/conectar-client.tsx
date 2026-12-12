@@ -87,16 +87,60 @@ export function CopyChip({ value }: { value: string }) {
   )
 }
 
-export function IgAppForm({ savedId }: { savedId?: string }) {
+type LoginMode = "unified" | "instagram"
+
+export function IgAppForm({
+  savedId,
+  savedMode,
+  savedConfigId,
+}: {
+  savedId?: string
+  savedMode?: LoginMode
+  savedConfigId?: string
+}) {
   const [state, action, pending] = useActionState<IgAppState, FormData>(saveIgAppAction, {})
   const [show, setShow] = useState(false)
+  // new installs start on Unified Login; one already saved keeps its mode
+  const [mode, setMode] = useState<LoginMode>(savedMode ?? "unified")
   const t = useT().t.conectar
   const err = (f: IgAppState["field"]) => (state.field === f ? state.error : undefined)
+  const unified = mode === "unified"
+  const modes: { value: LoginMode; label: string; hint: string }[] = [
+    { value: "unified", label: t.modeUnified, hint: t.modeUnifiedHint },
+    { value: "instagram", label: t.modeInstagram, hint: t.modeInstagramHint },
+  ]
   return (
     <form onSubmit={keepValues(action)} className="grid gap-4" noValidate>
+      <fieldset className="grid gap-2">
+        <legend className="mb-1.5 text-sm font-medium">{t.modeLabel}</legend>
+        <div className="grid gap-2 md:grid-cols-2">
+          {modes.map((m) => (
+            <label
+              key={m.value}
+              className={cn(
+                "flex cursor-pointer gap-2.5 rounded-md border p-3 text-sm",
+                mode === m.value ? "border-brand/60 bg-brand/5" : "border-border",
+              )}
+            >
+              <input
+                type="radio"
+                name="mode"
+                value={m.value}
+                checked={mode === m.value}
+                onChange={() => setMode(m.value)}
+                className="mt-0.5 accent-brand"
+              />
+              <span className="grid gap-0.5">
+                <span className="font-medium">{m.label}</span>
+                <span className="text-xs text-muted-foreground">{m.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
       <div className="grid gap-4 md:grid-cols-2">
         <label className="grid gap-1.5 text-sm font-medium">
-          {t.appId}
+          {unified ? t.metaAppId : t.appId}
           <Input
             name="appId"
             inputMode="numeric"
@@ -112,7 +156,7 @@ export function IgAppForm({ savedId }: { savedId?: string }) {
           )}
         </label>
         <label className="grid gap-1.5 text-sm font-medium">
-          {t.appSecret}
+          {unified ? t.metaAppSecret : t.appSecret}
           <span className="relative">
             <Input
               name="appSecret"
@@ -137,6 +181,24 @@ export function IgAppForm({ savedId }: { savedId?: string }) {
             </span>
           )}
         </label>
+        {unified && (
+          <label className="grid gap-1.5 text-sm font-medium">
+            {t.configId}
+            <Input
+              name="configId"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder={t.configIdPlaceholder}
+              defaultValue={savedConfigId}
+              aria-invalid={!!err("configId") || undefined}
+            />
+            {err("configId") && (
+              <span role="alert" className="text-xs font-normal text-destructive">
+                {err("configId")}
+              </span>
+            )}
+          </label>
+        )}
       </div>
       {state.error && !state.field && (
         <p role="alert" className="text-sm text-destructive">

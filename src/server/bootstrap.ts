@@ -7,7 +7,7 @@ import type { Db } from "./db"
 import { decrypt, encrypt, hashPassword, verifyPassword } from "./crypto"
 import { env } from "./env"
 import { secrets } from "./config"
-import type { InstagramClient } from "./instagram"
+import { isFacebookToken, NEVER_EXPIRES_SEC, type InstagramClient } from "./instagram"
 import { commentToDmGraph } from "./engine/graph"
 import { defaultWizard } from "@/lib/wizard"
 
@@ -61,8 +61,10 @@ export async function importAccountFromEnv(db: Db, ig: InstagramClient) {
   // already imported, or the same as the active account's: nothing to do, without spending a Meta call
   if (existing && (seen?.value === fingerprint || (existing.status === "ok" && decrypt(existing.access_token_enc, key) === token))) return
   const me = await ig.getMe(token)
+  // with a system-user token, the linked Page's token when there is one, as Meta documents for messaging
+  const use = me.token ?? token
   await ig
-    .subscribe(token, me.user_id, ["comments", "messages", "messaging_postbacks"])
+    .subscribe(use, me.user_id, ["comments", "messages", "messaging_postbacks"])
     .catch((e) => console.log("[bootstrap] could not subscribe to webhooks", String(e)))
   const remember = () =>
     db.query(
@@ -70,12 +72,14 @@ export async function importAccountFromEnv(db: Db, ig: InstagramClient) {
        on conflict (key) do update set value = excluded.value, updated_at = now()`,
       [fingerprint],
     )
-  // a token from the Meta dashboard lasts 60 days; without the exact date, 55 is assumed
+  // an Instagram Login token from the Meta dashboard lasts 60 days; without the exact date,
+  // 55 is assumed. A Facebook one, a system user's, usually never expires and is not renewed.
+  const lifetime = isFacebookToken(token) ? NEVER_EXPIRES_SEC : 55 * 86400
   const [updated] = await db.query(
     `update ig_accounts set access_token_enc = $2, username = $3, profile_pic_url = coalesce($4, profile_pic_url),
-       token_expires_at = now() + interval '55 days', status = 'ok', webhooks_subscribed = true
+       token_expires_at = now() + make_interval(secs => $5), status = 'ok', webhooks_subscribed = true
      where ig_user_id = $1 returning id`,
-    [me.user_id, encrypt(token, key), me.username, me.profile_picture_url ?? null],
+    [me.user_id, encrypt(use, key), me.username, me.profile_picture_url ?? null, lifetime],
   )
   if (updated) {
     await remember()
@@ -85,8 +89,8 @@ export async function importAccountFromEnv(db: Db, ig: InstagramClient) {
   if (existing) return // the token belongs to another account: it is connected from the dashboard
   await db.query(
     `insert into ig_accounts (user_id, ig_user_id, username, profile_pic_url, access_token_enc, token_expires_at, webhooks_subscribed)
-     values ($1, $2, $3, $4, $5, now() + interval '55 days', true)`,
-    [owner.id, me.user_id, me.username, me.profile_picture_url ?? null, encrypt(token, key)],
+     values ($1, $2, $3, $4, $5, now() + make_interval(secs => $6), true)`,
+    [owner.id, me.user_id, me.username, me.profile_picture_url ?? null, encrypt(use, key), lifetime],
   )
   await remember()
 }

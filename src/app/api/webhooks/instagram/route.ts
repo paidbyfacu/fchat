@@ -1,7 +1,7 @@
 import { after, NextResponse, type NextRequest } from "next/server"
 import { getDb } from "@/server/db"
 import { safeEqual, verifyMetaSignature } from "@/server/crypto"
-import { igApp, secrets, setSetting } from "@/server/config"
+import { secrets, setSetting, webhookSecrets } from "@/server/config"
 import { ingest, toIngestItems } from "@/server/engine/ingest"
 import { bootstrap, isServerless, kick, originCandidates, runCycle } from "@/server/worker"
 
@@ -23,8 +23,9 @@ export async function GET(req: NextRequest) {
 // On Vercel they are processed in the same function, after responding.
 export async function POST(req: NextRequest) {
   const raw = await req.text() // the signature is computed over the raw body, before parsing
-  const app = await igApp()
-  if (!app || !verifyMetaSignature(raw, req.headers.get("x-hub-signature-256"), app.appSecret)) {
+  const signature = req.headers.get("x-hub-signature-256")
+  const known = await webhookSecrets()
+  if (!known.some((s) => verifyMetaSignature(raw, signature, s))) {
     return new NextResponse("bad signature", { status: 403 })
   }
   let body: unknown

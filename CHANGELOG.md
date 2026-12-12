@@ -2,6 +2,28 @@
 
 All notable changes to FChat. Installations with automatic updates get each version through the **Update FChat** workflow; the version you run is in **Settings › Updates**.
 
+## 1.2.0 · 2026-12-12
+
+### Added
+
+- **Unified Login for new Meta apps.** Meta now recommends Facebook Login for Business with a configuration for new apps. In **Connect your accounts**, step 3 has a **How your app logs in** choice: with **Unified Login** you paste the App ID, the App secret and the Configuration ID, and **Connect Instagram** opens the Facebook login, where you tick your Instagram accounts. The access is a system-user token that never expires, so FChat does not renew it. It needs a free business portfolio with your Instagram account in it. The step by step is in [docs/meta-setup.md](docs/meta-setup.md#unified-login-for-new-apps).
+- **New variables `META_APP_ID`, `META_APP_SECRET` and `META_CONFIG_ID`** to set Unified Login from Vercel instead of the dashboard. All three are needed, and they take priority over `IG_APP_ID` and `IG_APP_SECRET`.
+- **`IG_ACCESS_TOKEN` also takes a system-user token**, starting with `EAA`, from your business portfolio. FChat tells it apart from an Instagram Login token on its own and never tries to renew it.
+- When the Instagram account is linked to a Facebook Page, FChat uses that Page's token, the one Meta documents for messaging, and subscribes the Page to notifications if the account cannot be subscribed directly.
+
+### Unchanged for existing installations
+
+- **Installations that already use Instagram Login keep working with nothing to change.** Each account keeps the login it was connected with, its access is still renewed every day, and both logins can live side by side. Automatic updates still never touch `.github`.
+
+### Changed
+
+- **The line goes out evenly.** People waiting in line are spread over the hour at the pace of your cap, about one every 18 seconds with the default 200 per hour, in comment order. Lower `IG_PRIVATE_REPLIES_PER_HOUR` if Instagram keeps throttling you. Before, turns handed out while sending slowly after an Instagram limit stayed far apart even after the slow phase ended.
+- **Shorter slow restart.** After Instagram lets private replies through again, they restart slowly for 35 minutes instead of one hour.
+
+### Fixed
+
+- **Nobody loses their place in line.** When someone's turn came while the hourly cap was full, they went to the end of the line. Now they keep their place and go out first when there is room.
+
 ## 1.1.4 · 2026-12-12
 
 ### Added

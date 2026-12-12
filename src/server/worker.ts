@@ -9,9 +9,9 @@ import { getDb } from "./db"
 import { decrypt, encrypt, safeEqual } from "./crypto"
 import { env } from "./env"
 import { getSetting, secrets, setSetting } from "./config"
-import { httpInstagram } from "./instagram"
+import { httpInstagram, isFacebookToken } from "./instagram"
 import { importAccountFromEnv, ensureOwner, seedDefaultAutomation } from "./bootstrap"
-import { expireStaleRuns, hasHeldRuns, nextDueInMs, processPending, resumeDueRuns } from "./engine/engine"
+import { expireStaleRuns, hasHeldRuns, nextDueInMs, processPending, repackLines, resumeDueRuns } from "./engine/engine"
 
 type WorkerState = { started: boolean; busy: boolean; lastExpire: number; lastRefresh: number }
 const g = globalThis as unknown as { __worker?: WorkerState; __boot?: Promise<void> }
@@ -28,7 +28,8 @@ async function deps() {
     caps: env.privateReplyCaps(),
     // 0.2 to 0.9 s before each private reply: bursts look less like a bot and nobody notices
     jitter: () => 200 + Math.random() * 700,
-    // 1 to 8 s between private replies by default: a steady, irregular pace like a person's
+    // 1 to 8 s between private replies by default: a steady, irregular pace like a person's;
+    // when people are waiting, the hourly cap spread over the hour sets a longer one
     gap: () => (gap.min + Math.random() * (gap.max - gap.min)) * 1000,
   }
 }
@@ -42,8 +43,11 @@ async function refreshTokens() {
      where status = 'ok' and token_expires_at < now() + interval '15 days'`,
   )
   for (const a of due) {
+    const token = decrypt(a.access_token_enc, d.encKey)
+    // Unified Login tokens cannot be renewed: when one is about to expire, the dashboard asks to reconnect
+    if (isFacebookToken(token)) continue
     try {
-      const r = await d.ig.refreshToken(decrypt(a.access_token_enc, d.encKey))
+      const r = await d.ig.refreshToken(token)
       await d.db.query(
         `update ig_accounts set access_token_enc = $2, token_expires_at = now() + make_interval(secs => $3) where id = $1`,
         [a.id, encrypt(r.access_token, d.encKey), r.expires_in],
@@ -79,6 +83,8 @@ export async function runCycle(
 ) {
   const until = Date.now() + (opts.drainMs ?? 0)
   const d = { ...(await deps()), deadline: opts.drainMs ? until : undefined }
+  // the line goes out at the pace of the caps in force, also right after the slow exit ends
+  await repackLines(d).catch((e) => log("line repack failed", String(e)))
   let processed = 0
   for (;;) {
     const events = await processPending(d)
@@ -128,6 +134,12 @@ const WAKE_BLOCK_MS = 15 * 60_000
 
 async function wakeBlocked(): Promise<boolean> {
   const v = (await getSetting(WAKE_BLOCKED))?.value
+  return Boolean(v) && Date.parse(v!) > Date.now()
+}
+
+/** True while a link of the wake-up chain holds the lease: the queue is already being drained. */
+export async function chainAlive(): Promise<boolean> {
+  const v = (await getSetting(WAKE_LEASE))?.value
   return Boolean(v) && Date.parse(v!) > Date.now()
 }
 

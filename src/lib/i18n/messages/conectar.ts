@@ -111,9 +111,46 @@ export const conectar = defineMessages({
     saveContinue: "Guardar y seguir",
     saved: "Guardado. Sigue con el paso siguiente.",
     encrypted: "La clave se guarda cifrada en tu base de datos.",
-    errEnv: "Tu servidor ya tiene IG_APP_ID e IG_APP_SECRET en sus variables, y esas mandan. Cámbialas allí.",
+    errEnv:
+      "Tu servidor ya tiene los datos de la app en sus variables, META_APP_ID o IG_APP_ID con su clave, y esas mandan. Cámbialas allí.",
     errAppId: "El identificador son solo números. Cópialo de «Identificador de la app de Instagram».",
     errAppSecret: "La clave secreta tiene unas 32 letras y números. En Meta toca «Mostrar» y cópiala entera.",
+    errNoAccounts:
+      "Meta no le dio acceso a ninguna cuenta de Instagram. Vuelve a conectar y, cuando Meta te pregunte, marca tu cuenta de Instagram. Si no aparece, agrégala a tu portfolio comercial.",
+    neverExpires: "El acceso no vence",
+    modeLabel: "Cómo inicia sesión tu app",
+    modeUnified: "Inicio de sesión unificado",
+    modeUnifiedHint: "Para apps nuevas. Usa el inicio de sesión con Facebook para empresas y un portfolio comercial.",
+    modeInstagram: "Inicio de sesión con Instagram",
+    modeInstagramHint: "Para apps creadas antes que ya muestran «Configuración de la API con inicio de sesión con Instagram».",
+    metaAppId: "Identificador de la app",
+    metaAppSecret: "Clave secreta de la app",
+    configId: "Identificador de configuración",
+    configIdPlaceholder: "Solo números",
+    errConfigId: "El identificador de configuración son solo números. Cópialo de la configuración que creaste en el paso 3.",
+    errAppIdMeta: "El identificador son solo números. Cópialo de Configuración de la app › Básica.",
+    s2cUnified:
+      "Ponle un nombre que no diga «Instagram» ni «Meta», por ejemplo «Mis respuestas», y conéctala a tu <b>portfolio comercial</b>. Si no tienes uno, créalo gratis en business.facebook.com: sin portfolio Meta no muestra el inicio de sesión unificado.",
+    s2dUnified: "En tu portfolio comercial, en Configuración › Cuentas de Instagram, agrega tu cuenta de Instagram.",
+    s3EnvUnified:
+      "Listo: tu servidor ya los tiene en las variables META_APP_ID, META_APP_SECRET y META_CONFIG_ID. Para cambiarlos, cámbialos allí.",
+    s3WhereUnified: "Primero, en tu app de Meta: Configuración de la app › Básica.",
+    s3TextUnified: "Copia el <b>Identificador de la app</b> y la <b>Clave secreta de la app</b>.",
+    s3ConfigWhere:
+      "Después: Casos de uso › Administrar mensajes y contenido en Instagram › Configuración de la API con inicio de sesión con Facebook › Inicio de sesión con Facebook para empresas › Configuraciones › Crear configuración.",
+    s3ConfigA: "Ponle un nombre, por ejemplo «FChat», y elige la variante de inicio de sesión <b>General</b>.",
+    s3ConfigB: "En el tipo de token elige <b>Token de acceso de usuario del sistema</b> y en el vencimiento, <b>Nunca</b>.",
+    s3ConfigC:
+      "En los activos elige <b>Cuentas de Instagram</b> y, si tu Instagram está vinculado a una página de Facebook, también <b>Páginas</b>. Marca estos permisos:",
+    s3ConfigD: "Crea la configuración y copia su <b>Identificador de configuración</b>.",
+    s4WhereUnified:
+      "En tu app de Meta: Casos de uso › Administrar mensajes y contenido en Instagram › Configuración de la API con inicio de sesión con Facebook › Configurar webhooks.",
+    s5WhereUnified:
+      "En tu app de Meta: Inicio de sesión con Facebook para empresas › Configuración › URI de redireccionamiento de OAuth válidos.",
+    s5TextUnified:
+      "Después toca el botón, entra con tu Facebook, elige tu portfolio y marca tu cuenta de Instagram. FChat conecta todas las cuentas que marques.",
+    s5TokenTextUnified:
+      "En tu portfolio comercial, en Configuración › Usuarios del sistema, crea un usuario del sistema, asígnale tu app y tu cuenta de Instagram y genera un token con los permisos del paso 3 y sin vencimiento. Pégalo en la variable IG_ACCESS_TOKEN de tu servidor y vuelve a desplegar.",
   },
   en: {
     title: "Connect your accounts",
@@ -224,8 +261,44 @@ export const conectar = defineMessages({
     saveContinue: "Save and continue",
     saved: "Saved. Continue with the next step.",
     encrypted: "The secret is stored encrypted in your database.",
-    errEnv: "Your server already has IG_APP_ID and IG_APP_SECRET in its variables, and those take priority. Change them there.",
+    errEnv:
+      "Your server already has the app details in its variables, META_APP_ID or IG_APP_ID with its secret, and those take priority. Change them there.",
     errAppId: "The app ID is numbers only. Copy it from “Instagram app ID”.",
     errAppSecret: "The app secret has about 32 letters and numbers. In Meta click “Show” and copy all of it.",
+    errNoAccounts:
+      "Meta did not grant access to any Instagram account. Connect again and, when Meta asks, tick your Instagram account. If it is not listed, add it to your business portfolio.",
+    neverExpires: "Access never expires",
+    modeLabel: "How your app logs in",
+    modeUnified: "Unified Login",
+    modeUnifiedHint: "For new apps. Uses Facebook Login for Business and a business portfolio.",
+    modeInstagram: "Instagram Login",
+    modeInstagramHint: "For apps created earlier that already show “API setup with Instagram login”.",
+    metaAppId: "App ID",
+    metaAppSecret: "App secret",
+    configId: "Configuration ID",
+    configIdPlaceholder: "Numbers only",
+    errConfigId: "The configuration ID is numbers only. Copy it from the configuration you created in step 3.",
+    errAppIdMeta: "The app ID is numbers only. Copy it from App settings › Basic.",
+    s2cUnified:
+      "Give it a name that does not say “Instagram” or “Meta”, for example “My replies”, and connect it to your <b>business portfolio</b>. If you do not have one, create it for free at business.facebook.com: without a portfolio Meta does not show Unified Login.",
+    s2dUnified: "In your business portfolio, under Settings › Instagram accounts, add your Instagram account.",
+    s3EnvUnified:
+      "Done: your server already has them in the META_APP_ID, META_APP_SECRET and META_CONFIG_ID variables. To change them, change them there.",
+    s3WhereUnified: "First, in your Meta app: App settings › Basic.",
+    s3TextUnified: "Copy the <b>App ID</b> and the <b>App secret</b>.",
+    s3ConfigWhere:
+      "Then: Use cases › Manage messaging & content on Instagram › API setup with Facebook login › Facebook Login for Business › Configurations › Create configuration.",
+    s3ConfigA: "Give it a name, for example “FChat”, and choose the <b>General</b> login variation.",
+    s3ConfigB: "For the token type choose <b>System-user access token</b> and for the expiration, <b>Never</b>.",
+    s3ConfigC:
+      "For assets choose <b>Instagram accounts</b> and, if your Instagram is linked to a Facebook Page, <b>Pages</b> too. Tick these permissions:",
+    s3ConfigD: "Create the configuration and copy its <b>Configuration ID</b>.",
+    s4WhereUnified:
+      "In your Meta app: Use cases › Manage messaging & content on Instagram › API setup with Facebook login › Configure webhooks.",
+    s5WhereUnified: "In your Meta app: Facebook Login for Business › Settings › Valid OAuth Redirect URIs.",
+    s5TextUnified:
+      "Then click the button, log in with your Facebook, choose your portfolio and tick your Instagram account. FChat connects every account you tick.",
+    s5TokenTextUnified:
+      "In your business portfolio, under Settings › System users, create a system user, assign it your app and your Instagram account and generate a token with the permissions from step 3 and no expiration. Paste it in your server's IG_ACCESS_TOKEN variable and redeploy.",
   },
 })

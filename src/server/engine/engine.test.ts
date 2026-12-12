@@ -14,6 +14,7 @@ import {
   pauseMinutes,
   pausedUntil,
   processPending,
+  repackLines,
   resumeDueRuns,
   type EngineDeps,
 } from "./engine"
@@ -341,7 +342,7 @@ describe("engine", () => {
     expect(ig.sent.map((s) => s.recipient)).toEqual([1, 2, 3].map((i) => ({ comment_id: `c${i}` })))
   })
 
-  it("once Meta lets them through, the held private replies go out slowly for an hour, in order", async () => {
+  it("once Meta lets them through, the held private replies go out slowly for 35 minutes, in order", async () => {
     await setup(db)
     const t0 = new Date()
     let clock = t0
@@ -359,7 +360,7 @@ describe("engine", () => {
     expect(ig.sent.map((s) => s.recipient)).toEqual(Array.from({ length: 12 }, (_, i) => ({ comment_id: `c${i + 1}` })))
     const ok = at.slice(1)
     for (const t of ok) expect(ok.filter((x) => x > t - 60_000 && x <= t).length).toBeLessThanOrEqual(SLOW_CAPS.perMinute)
-    // after the hour the normal cap is back: a burst goes out right away
+    // after the slow exit the normal cap is back: a burst goes out right away
     clock = new Date(t0.getTime() + 2 * 3600_000)
     for (let i = 13; i <= 17; i++) await hook(commentHook(`c${i}`, "link", `u${i}`))
     expect(ig.sent).toHaveLength(17)
@@ -420,6 +421,78 @@ describe("engine", () => {
     const ce = await db.query<{ status: string }>(`select status from comment_events`)
     expect(ce.every((c) => c.status === "replied")).toBe(true)
     expect(await hasHeldRuns(db)).toBe(false)
+  })
+
+  it("a run whose turn comes with the cap full keeps its place at the front of the line", async () => {
+    await setup(db)
+    const t0 = new Date()
+    let clock = t0
+    deps.now = () => clock
+    deps.caps = { perMinute: 40, perHour: 2 }
+    for (let i = 1; i <= 4; i++) await hook(commentHook(`c${i}`, "link", `u${i}`))
+    expect(ig.sent).toHaveLength(2)
+    const turnOf = async (c: string) => {
+      const [r] = await db.query<{ id: string; resume_at: Date }>(
+        `select r.id, r.resume_at from flow_runs r join comment_events ce on ce.id = r.comment_event_id where ce.comment_id = $1`,
+        [c],
+      )
+      return { id: r.id, at: new Date(r.resume_at).getTime() }
+    }
+    const c4 = await turnOf("c4")
+    // c3's turn comes early, with the hour still full
+    await db.query(`update flow_runs set resume_at = $2 where id = $1`, [(await turnOf("c3")).id, new Date(t0.getTime() + 10 * 60_000)])
+    clock = new Date(t0.getTime() + 10 * 60_000)
+    await resumeDueRuns(deps)
+    expect(ig.sent).toHaveLength(2)
+    const c3 = await turnOf("c3")
+    expect(c3.at).toBe(t0.getTime() + 3600_000)
+    expect(c3.at).toBeLessThan(c4.at)
+    expect((await turnOf("c4")).at).toBe(c4.at)
+  })
+
+  it("the line is spread again at the pace of the hourly cap, in comment order, when the cap goes up", async () => {
+    await setup(db)
+    const t0 = new Date()
+    let clock = t0
+    deps.now = () => clock
+    deps.caps = { perMinute: 1, perHour: 300 }
+    for (let i = 1; i <= 5; i++) await hook(commentHook(`c${i}`, "link", `u${i}`))
+    expect(ig.sent).toHaveLength(1)
+    const line = async () =>
+      db.query<{ comment_id: string; resume_at: Date }>(
+        `select ce.comment_id, r.resume_at from flow_runs r join comment_events ce on ce.id = r.comment_event_id
+         where r.status = 'waiting' and r.waiting_for = 'time' order by r.resume_at`,
+      )
+    // turns far apart and out of order, as after the slow exit
+    const far = { c2: 40, c3: 10, c4: 20, c5: 30 }
+    for (const [c, min] of Object.entries(far)) {
+      await db.query(
+        `update flow_runs r set resume_at = $2 from comment_events ce where ce.id = r.comment_event_id and ce.comment_id = $1`,
+        [c, new Date(t0.getTime() + min * 60_000)],
+      )
+    }
+    // the per-minute cap goes back to normal: 300 per hour is one about every 12 s
+    deps.caps = { perMinute: 40, perHour: 300 }
+    expect(await repackLines(deps)).toBe(4)
+    const turns = await line()
+    expect(turns.map((r) => r.comment_id)).toEqual(["c2", "c3", "c4", "c5"])
+    const at = turns.map((r) => new Date(r.resume_at).getTime())
+    expect(at[0]).toBeGreaterThanOrEqual(t0.getTime() + 10_000)
+    for (let i = 1; i < at.length; i++) {
+      expect(at[i] - at[i - 1]).toBeGreaterThanOrEqual(10_000)
+      expect(at[i] - at[i - 1]).toBeLessThanOrEqual(15_000)
+    }
+    // a second pass moves nothing, and a new comment goes behind the last turn
+    expect(await repackLines(deps)).toBe(0)
+    await hook(commentHook("c6", "link", "u6"))
+    const after = await line()
+    expect(after.map((r) => r.comment_id)).toEqual(["c2", "c3", "c4", "c5", "c6"])
+    for (let s = 0; s < 40 && ig.sent.length < 6; s++) {
+      clock = new Date(clock.getTime() + 5_000)
+      await repackLines(deps)
+      await resumeDueRuns(deps)
+    }
+    expect(ig.sent.map((s) => s.recipient)).toEqual([1, 2, 3, 4, 5, 6].map((i) => ({ comment_id: `c${i}` })))
   })
 
   it("the random gap spaces private replies and keeps comment order, without delaying DMs", async () => {

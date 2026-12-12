@@ -29,9 +29,9 @@ export const env = {
   /** Secret for /api/cron. Vercel sends it automatically if the variable is named CRON_SECRET. */
   cronSecret: () => process.env.CRON_SECRET,
   /**
-   * Own cap of private replies per account, 200 per hour: Meta throttled a real account at
-   * about 130 per hour, far below its documented 750. While there is room they go out right
-   * away; past it they line up and go out as slots free up.
+   * Own cap of private replies per account, 200 per hour: Meta documents 750 but throttled a
+   * real account at about 130 per hour. While there is room they go out right away; past it
+   * they line up and go out spread evenly over the hour, in comment order.
    */
   privateReplyCaps: () => ({
     perMinute: positiveInt(process.env.IG_PRIVATE_REPLIES_PER_MINUTE, 40),

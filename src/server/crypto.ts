@@ -73,7 +73,7 @@ export function verify<T extends { exp: number }>(token: string | undefined, sec
   }
 }
 
-/** Meta's X-Hub-Signature-256, computed over the raw body with the Instagram app secret. */
+/** Meta's X-Hub-Signature-256, computed over the raw body with the app secret: the Instagram app's or the Meta app's. */
 export function verifyMetaSignature(rawBody: string, header: string | null, appSecret: string): boolean {
   if (!header?.startsWith("sha256=")) return false
   const expected = createHmac("sha256", appSecret).update(rawBody, "utf8").digest()

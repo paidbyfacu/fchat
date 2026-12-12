@@ -18,6 +18,7 @@ import { getSetting, igApp, secrets } from "@/server/config"
 import { env } from "@/server/env"
 import { homeSummary, listAccounts, type AccountRow } from "@/server/queries"
 import { requireUser } from "@/server/session"
+import { UNIFIED_SCOPES } from "@/server/meta-login"
 import { CopyChip, CopyField, IgAppForm } from "./conectar-client"
 import { ResubscribeButton } from "./resubscribe-button"
 
@@ -30,7 +31,11 @@ const errors = (t: T): Record<string, string> => ({
   state: t.errState,
   exchange: t.errExchange,
   config: t.errConfig,
+  noaccounts: t.errNoAccounts,
 })
+
+/** A system user's token from Unified Login gets about 10 years: shown as never expiring. */
+const NEVER_DAYS = 1000
 
 /** Bold words inside a translated sentence. */
 const b = (text: string) => rich(text, { b: (c) => <strong>{c}</strong> })
@@ -113,9 +118,11 @@ async function Channels() {
                       {statusOf(a, t)}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      {a.status === "ok"
-                        ? fmt(t.renews, { n: daysLeft(a.token_expires_at) })
-                        : t.reconnectToReply}
+                      {a.status !== "ok"
+                        ? t.reconnectToReply
+                        : daysLeft(a.token_expires_at) > NEVER_DAYS
+                          ? t.neverExpires
+                          : fmt(t.renews, { n: daysLeft(a.token_expires_at) })}
                       {" · "}
                       {a.webhooks_subscribed ? t.webhooksOn : t.webhooksOff}
                     </p>
@@ -219,6 +226,8 @@ async function Guide() {
   const isPublic = url.startsWith("https://")
   const connected = accounts.length > 0
   const tested = summary.comments > 0
+  // a new install, with no app yet, is guided through Unified Login
+  const unified = (app?.mode ?? "unified") === "unified"
 
   const steps: Step[] = [
     {
@@ -245,7 +254,14 @@ async function Guide() {
           <List>
             <li>{b(t.s2a)}</li>
             <li>{b(t.s2b)}</li>
-            <li>{t.s2c}</li>
+            {unified ? (
+              <>
+                <li>{b(t.s2cUnified)}</li>
+                <li>{t.s2dUnified}</li>
+              </>
+            ) : (
+              <li>{t.s2c}</li>
+            )}
           </List>
           <a href={META_APPS} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: "outline" }), "w-fit")}>
             {t.openMeta} <ExternalLinkIcon aria-hidden />
@@ -259,12 +275,32 @@ async function Guide() {
       done: !!app,
       body:
         app?.source === "env" ? (
-          <p className="text-muted-foreground">{t.s3Env}</p>
+          <p className="text-muted-foreground">{unified ? t.s3EnvUnified : t.s3Env}</p>
+        ) : unified ? (
+          <>
+            <Where>{t.s3WhereUnified}</Where>
+            <p className="text-muted-foreground">{b(t.s3TextUnified)}</p>
+            <Where>{t.s3ConfigWhere}</Where>
+            <List>
+              <li>{b(t.s3ConfigA)}</li>
+              <li>{b(t.s3ConfigB)}</li>
+              <li>
+                {b(t.s3ConfigC)}{" "}
+                <span className="mt-1.5 flex flex-wrap gap-1.5">
+                  {UNIFIED_SCOPES.map((s) => (
+                    <CopyChip key={s} value={s} />
+                  ))}
+                </span>
+              </li>
+              <li>{b(t.s3ConfigD)}</li>
+            </List>
+            <IgAppForm savedId={app?.appId} savedMode={app?.mode} savedConfigId={app?.configId} />
+          </>
         ) : (
           <>
             <Where>{t.s3Where}</Where>
             <p className="text-muted-foreground">{b(t.s3Text)}</p>
-            <IgAppForm savedId={app?.appId} />
+            <IgAppForm savedId={app?.appId} savedMode={app?.mode} savedConfigId={app?.configId} />
           </>
         ),
     },
@@ -275,7 +311,7 @@ async function Guide() {
       body: (
         <>
           <p className="text-muted-foreground">{t.s4Intro}</p>
-          <Where>{t.s4Where}</Where>
+          <Where>{unified ? t.s4WhereUnified : t.s4Where}</Where>
           <CopyField label={t.callbackUrl} value={`${url}/webhook`} />
           <CopyField label={t.verifyToken} value={verifyToken} secret />
           <List>
@@ -300,13 +336,13 @@ async function Guide() {
       done: connected,
       body: (
         <>
-          <Where>{t.s5Where}</Where>
+          <Where>{unified ? t.s5WhereUnified : t.s5Where}</Where>
           <CopyField
             label={t.redirectUri}
             value={`${url}/api/instagram/callback`}
             hint={t.redirectHint}
           />
-          <p className="text-muted-foreground">{t.s5Text}</p>
+          <p className="text-muted-foreground">{unified ? t.s5TextUnified : t.s5Text}</p>
           {app ? (
             <a href="/api/instagram/connect" className={cn(buttonVariants(), "w-fit")}>
               {connected ? t.connectAnother : t.connectInstagram}
@@ -317,7 +353,7 @@ async function Guide() {
           <details className="rounded-md border border-border p-3">
             <summary className="cursor-pointer text-sm font-medium">{t.s5Token}</summary>
             <div className="mt-2 grid gap-2 text-muted-foreground">
-              <p>{t.s5TokenText}</p>
+              <p>{unified ? t.s5TokenTextUnified : t.s5TokenText}</p>
             </div>
           </details>
         </>

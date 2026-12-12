@@ -235,6 +235,8 @@ After you create the account, FChat takes you to **Connect your accounts**: a 7-
 
 **The full guide, with a screenshot of every Meta screen, is in [docs/meta-setup.md](docs/meta-setup.md).** Follow it with FChat open in one tab and Meta in another. It takes about 15 minutes.
 
+**New Meta apps use Unified Login, since FChat 1.2.** Meta now recommends Facebook Login for Business for new apps. It needs a free business portfolio and a login configuration, and the access it gives never expires. In step 3 of **Connect your accounts**, choose **Unified Login** and paste the App ID, the App secret and the Configuration ID. The guide explains it in [Unified Login](docs/meta-setup.md#unified-login-for-new-apps). **If you installed FChat before 1.2, you do not need to change anything:** your app keeps using Instagram Login and it keeps working as before.
+
 ![API setup with Instagram login, in the Meta dashboard](docs/img/meta-07-datos-de-la-app.webp)
 
 When you finish, FChat confirms that Instagram is connected and your account shows as **Connected**:
@@ -472,13 +474,14 @@ All of them are optional. They are for people who prefer to configure FChat from
 | --- | --- |
 | `DATABASE_URL` | The Postgres database. The Neon database sets it for you |
 | `OWNER_EMAIL` and `OWNER_PASSWORD` | Create or recover the administrator account without the setup screen |
-| `IG_APP_ID` and `IG_APP_SECRET` | Your Meta app details, if you do not want to paste them in the dashboard |
+| `META_APP_ID`, `META_APP_SECRET` and `META_CONFIG_ID` | Your Meta app with Unified Login, the setup for new apps, if you do not want to paste it in the dashboard. All three are needed and they win over `IG_APP_ID` |
+| `IG_APP_ID` and `IG_APP_SECRET` | Your Meta app with Instagram Login, the setup of apps created before FChat 1.2 |
 | `WEBHOOK_VERIFY_TOKEN` | The webhook verify token. Without it, FChat generates one and shows it in the guide |
 | `SESSION_SECRET` | Signs sessions. Without it, one is generated and stored in the database |
 | `TOKEN_ENC_KEY` | Encrypts Instagram access: 32 bytes in base64. Without it, one is generated and stored in the database |
 | `CRON_SECRET` | Protects `/api/cron`, the daily task that renews Instagram access |
 | `PUBLIC_URL` | The dashboard address, only if you use a custom domain. On Vercel it is detected automatically |
-| `IG_ACCESS_TOKEN` | Connect Instagram with a token generated in Meta, without the "Connect Instagram" button |
+| `IG_ACCESS_TOKEN` | Connect Instagram with a token, without the "Connect Instagram" button: the one generated in Meta with Instagram Login, or a system user's token with Unified Login |
 | `IG_API_VERSION` | Instagram API version. Defaults to `v26.0` |
 
 If you set `TOKEN_ENC_KEY` after connecting Instagram, or change it, you need to connect the account again and paste your app secret again. Every variable is explained in [.env.example](.env.example).
@@ -531,6 +534,7 @@ To update, run `git pull` and `npm install` in the FChat folder and start it aga
 - **Next.js 16** with the App Router, running on Vercel functions. There is no server running all day.
 - The webhook stores every notification from Meta, answers right away and processes it in the same function.
 - A daily task at `/api/cron` resumes pending retries and renews Instagram access, which lasts 60 days.
+- While people wait in the queue, FChat keeps itself awake by calling `/api/cron`, but Vercel sometimes cuts those calls, and then the queue only moves when a new comment or DM arrives. To keep it moving at any hour, point a free external cron such as cron-job.org at `https://<your-fchat>/api/cron?pulse` every minute, method `GET`, with the header `Authorization: Bearer <CRON_SECRET>`. It answers right away and only does work when someone is due.
 - **Postgres** in production and **PGlite** on your computer. Migrations live in `db/migrations` and run on startup.
 - The automation engine is in `src/server/engine`, and the update workflow in `.github/workflows/actualizar-fchat.yml`.
 - The version comes from `version` in `package.json`: every installation compares it with this repository's to tell you when there is a new one.

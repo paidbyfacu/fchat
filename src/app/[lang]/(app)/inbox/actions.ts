@@ -5,7 +5,7 @@ import { getDb } from "@/server/db"
 import { decrypt } from "@/server/crypto"
 import { env } from "@/server/env"
 import { secrets } from "@/server/config"
-import { httpInstagram, IgError } from "@/server/instagram"
+import { graphHost, httpInstagram, IgError } from "@/server/instagram"
 import { getActionT } from "@/server/i18n"
 import { requireUser } from "@/server/session"
 
@@ -106,7 +106,7 @@ export async function markRead(contactId: string) {
 }
 
 async function contactProfile(token: string, igsid: string) {
-  const url = new URL(`https://graph.instagram.com/${env.apiVersion()}/${encodeURIComponent(igsid)}`)
+  const url = new URL(`${graphHost(token)}/${env.apiVersion()}/${encodeURIComponent(igsid)}`)
   url.searchParams.set("fields", "username,name,profile_pic")
   const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
